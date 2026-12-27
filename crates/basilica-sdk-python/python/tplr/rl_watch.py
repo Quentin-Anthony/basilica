@@ -1174,7 +1174,7 @@ def _iso(v: Any) -> Optional[float]:
 
 
 _HISTORY_KEYS = ("rental_id", "name", "cloud_type", "provider", "gpu_count", "hourly_rate", "started_at", "stopped_at",
-                 "duration_seconds", "total_cost", "status")
+                 "duration_seconds", "total_cost", "status", "company_covered")
 
 
 def history_rows(raw: Any) -> list:
@@ -1219,11 +1219,23 @@ def _hist(row: Optional[dict]) -> Optional[dict]:
     except (TypeError, ValueError):
         rate = None
     return {"rate": rate, "billed": billed, "start": _iso(row.get("started_at")), "stop": _iso(row.get("stopped_at")),
-            "status": status, "insufficient": "insufficient" in status.lower()}
+            "status": status, "insufficient": "insufficient" in status.lower(),
+            "company_covered": row.get("company_covered")}
+
+
+def _history_cost(h: dict) -> dict:
+    payer = h["company_covered"]
+    label = "company covered at cost" if payer is True else "prepaid" if payer is False else None
+    source = f"rental history ({h['status'] or 'billed'})"
+    billing = {"t0": h["start"], "t1": h["stop"], "status": h["status"]}
+    if label:
+        billing["company_covered"] = payer
+        source += f" · {label}"
+    return {"billed": h["billed"], "billing": billing, "billed_source": source}
 
 
 def http_rental_history(base_url: str, api_key: str, limit: int = 1000, timeout: float = 30.0) -> Callable[[], list]:
-    """A reader of ``GET /rentals/history`` (finished rentals and sessions with what billing took). The
+    """A reader of ``GET /rentals/history`` (finished rentals and sessions with the metered cost). The
     Python SDK has no call for it yet; this is one GET with the API key, nothing else."""
     import urllib.request  # noqa: PLC0415
 
@@ -1263,7 +1275,7 @@ class CostBook:
 
 
 def _headline(it: dict) -> None:
-    """The item's amount: what billing took when known (exact), else what it incurred (rate x runtime)."""
+    """The item's amount: the metered cost when known (exact), else what it incurred (rate x runtime)."""
     if "billed" not in it and "incurred" not in it:
         return
     if it.get("billed") is not None:
@@ -1375,8 +1387,7 @@ def rental_items(events: list, rentals_api: dict, end_t: Optional[float], now: f
         except (TypeError, ValueError):
             live = None
         if h is not None and h["billed"] is not None:
-            item.update(billed=h["billed"], billed_source=f"rental history ({h['status'] or 'billed'})",
-                        billing={"t0": h["start"], "t1": h["stop"], "status": h["status"]})
+            item.update(_history_cost(h))
         elif live is not None and live > 0:  # model finding 8: a live 0 is never billed (and never exact)
             item.update(billed=live, billed_source="rental API accumulated cost")
         elif stop_cost is not None and stop_cost > 0:
@@ -1429,10 +1440,9 @@ def session_items(sessions_api: list, startup: list, gpu_rates: dict, market: di
                 "gpu": gpu}
         h = _hist(history.get(f"uid:{uid}"))
         if h is not None and h["billed"] is not None:
-            item.update(billed=h["billed"], billing={"t0": h["start"], "t1": h["stop"], "status": h["status"]},
-                        billed_source=f"rental history ({h['status'] or 'billed'})",
-                        note="platform billing counts one replica per session (billed as 1 GPU at "
-                             f"${h['rate'] or 0:g}/h), so billed can be far below the GPU-hours")
+            item.update(_history_cost(h))
+            item["note"] = ("platform billing counts one replica per session (billed as 1 GPU at "
+                            f"${h['rate'] or 0:g}/h), so billed can be far below the GPU-hours")
         cost = _num(usage.get("costUsd"))
         if cost is not None and not usage.get("costEstimated"):
             item.update(incurred=cost, incurred_source="API costUsd", incurred_quality="exact")
@@ -1484,6 +1494,17 @@ def cost_summary(items: list, warnings: list, done: int, tokens: Optional[float]
                                "exact" if all(it.get("incurred_quality") == "exact" for it in uniq) else "estimate"),
            "unbilled": unb,
            "unbilledAmount": sum(u["amount"] for u in unb if u.get("amount") is not None) if unb else None}
+    # Overall run cost still covers all resources. Only history identifies
+    # the payer, so never infer who paid for a live or legacy amount.
+    funding = {}
+    for item in uniq:
+        if item.get("billed") is None:
+            continue
+        payer = (item.get("billing") or {}).get("company_covered")
+        key = "company" if payer is True else "prepaid" if payer is False else "unknown"
+        funding[key] = funding.get(key, 0) + item["billed"]
+    if "company" in funding or "prepaid" in funding:
+        out["funding"] = funding
     if total is not None and done:
         out["perStep"] = total / done
         if tokens:
@@ -2975,7 +2996,7 @@ def watch(
     reports no session cost, the page shows GPU-hours times it, marked as an
     estimate; without it the cheapest current offering is used, also marked.
 
-    ``rental_history`` reads what billing took per rental and per session
+    ``rental_history`` reads the metered cost per rental and per session
     (``GET /rentals/history``): ``"auto"`` uses the client's own call when
     the SDK has one, else one GET with the API key from the environment
     (``TPLR_API_URL`` and ``TPLR_API_TOKEN``, ``TPLR_API_KEY`` or
@@ -3800,7 +3821,7 @@ function renderKpis(d, r, runs){
   if (c.burnPerH != null) burnParts.push(`<b>$${num(c.burnPerH, 2)}/h</b>`);
   if (gpuH > 0) burnParts.push(`<b>${num(gpuH, 1)}</b> GPU h`);
   $("h-burn").innerHTML = burnParts.length ? burnParts.join(" · ") : (c.projected != null ? `PROJ <b>${usd(c.projected)}</b>` : "-");
-  $("k-cost2").innerHTML = (c.billed != null ? `billed ${usd(c.billed)}${c.billedQuality !== "exact" ? " so far" : ""}` : "nothing billed seen") +
+  $("k-cost2").innerHTML = (c.billed != null ? `${fundingLabel(c) || "billed " + usd(c.billed)}${c.billedQuality !== "exact" ? " so far" : ""}` : "nothing billed seen") +
     (c.incurred != null ? `, incurred ${usd(c.incurred)}${c.incurredQuality !== "exact" ? ` <span class="q">${esc(c.incurredQuality)}</span>` : ""}` : "") +
     (c.unbilledAmount != null ? ` · <span class="err">${usd(c.unbilledAmount)} unbilled</span>` : "") +
     (c.projected != null ? ` · proj ${usd(c.projected)}` : "") +
@@ -4283,6 +4304,11 @@ function renderStartup(d, runs){
     swatches($("sul-" + ri), [["listed","--c-resid"],["placed","--c-wait"],["pulling","--c-gen"],["loading","--c-publish"],["ready","--c-active"],["gone","--c-hold"]]); });
 }
 
+function fundingLabel(c){
+  const f = c.funding || {};
+  return [["company", "company covered"], ["prepaid", "prepaid"], ["unknown", "unknown payer"]]
+    .filter(([key]) => f[key] != null).map(([key, label]) => label + " " + usd(f[key])).join(" · ");
+}
 function renderCost(d, runs){
   let warn = "", rows = "", notes = "";
   const money = (v, src, q) => v == null ? '<span class="muted">unknown</span>' : `<b>${usd(v)}</b>${q && q !== "exact" ? ` <span class="q">${esc(q)}</span>` : ""}<div class="muted">${esc(src || "")}</div>`;
@@ -4297,12 +4323,12 @@ function renderCost(d, runs){
       `<td class="num">${money(it.incurred, it.incurred_source, it.incurred_quality)}</td>`+
       `<td class="num">${u ? `<span class="err">${esc(fmtUTC(u.t0))} to ${esc(fmtUTC(u.t1))}</span><div>${num(u.hours, 2)} h${u.amount != null ? ", " + usd(u.amount) : ""}</div>` : '<span class="muted">-</span>'}</td></tr>`; }).join("");
     rows += `<tr><td>${esc(r.label)}</td><td><b>total</b></td><td></td><td class="num">${c.burnPerH ? "$" + num(c.burnPerH, 2) + "/h now" : ""}</td><td></td>`+
-      `<td class="num">${money(c.billed, "billed", c.billedQuality)}</td><td class="num">${money(c.incurred, "incurred", c.incurredQuality)}${c.projected != null ? `<div class="muted">projected ${usd(c.projected)}</div>` : ""}</td>`+
+      `<td class="num">${money(c.billed, fundingLabel(c) || "billed", c.billedQuality)}</td><td class="num">${money(c.incurred, "incurred", c.incurredQuality)}${c.projected != null ? `<div class="muted">projected ${usd(c.projected)}</div>` : ""}</td>`+
       `<td class="num">${c.unbilledAmount != null ? `<b class="err">${usd(c.unbilledAmount)}</b>` : '<span class="muted">-</span>'}</td></tr>`;
     notes += `${esc(r.label)}: ` + [c.perStep != null ? `${usd(c.perStep)} per step` : null, c.perMTok != null ? `${usd(c.perMTok)} per million trained tokens` : null, c.perEval != null ? `${usd(c.perEval)} per eval point` : null].filter(Boolean).join(", ") + " (from the headline: billed where known, else incurred). "; }
   $("co-warn").innerHTML = warn;
   $("t-cost").innerHTML = "<tr><th>Run</th><th>Item</th><th>Units</th><th>Rate</th><th>Start, end</th><th>Billed</th><th>Incurred</th><th>Unbilled window</th></tr>" + rows;
-  $("n-cost").innerHTML = notes + "<br>Billed: what billing took (the rental history, or the live accumulated cost while it runs). Incurred: the rental's own rate times its runtime, from its creation to its real stop. Unbilled: billing stopped for lack of credits while the rental or session kept running. Sessions are billed as one replica by the platform; their GPU-hours and an incurred amount (the API's costUsd when it sends one, else your or the market rate) stand beside it. Each item is counted once (by its key). Not counted: bucket storage and egress, this laptop.";
+  $("n-cost").innerHTML = notes + "<br>Billed amounts include prepaid charges and company expenses at cost. Rental history identifies the payer when available. Incurred: the rental's own rate times its runtime, from its creation to its real stop. Unbilled: billing stopped for lack of credits while the rental or session kept running. Sessions are billed as one replica by the platform; their GPU-hours and an incurred amount (the API's costUsd when it sends one, else your or the market rate) stand beside it. Each item is counted once (by its key). Not counted: bucket storage and egress, this laptop.";
 }
 
 /* Explorer (D14): every numeric field of every kind, run overlay, step or time axis, log, EMA smoothing, lazy render. */

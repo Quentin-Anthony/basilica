@@ -54,16 +54,17 @@ use crate::{
         RotateRlPolicyCredentialsResponse,
     },
     types::{
-        ApiKeyInfo, ApiKeyResponse, ApiListRentalsResponse, BalanceResponse, CardPurchaseResponse,
-        CardPurchaseSummary, CreateApiKeyRequest, CreateCardPurchaseRequest,
+        ApiKeyInfo, ApiKeyResponse, ApiListRentalsResponse, BalanceDetails, BalanceResponse,
+        CardPurchaseResponse, CardPurchaseSummary, CreateApiKeyRequest, CreateCardPurchaseRequest,
         CreateDeploymentRequest, CreateDistributedDeploymentRequest, DeleteDeploymentResponse,
         DeleteShareTokenResponse, DeploymentEventsResponse, DeploymentListResponse,
         DeploymentResponse, EnrollMetadataRequest, EnrollMetadataResponse, HealthCheckResponse,
         HistoricalRentalsResponse, ListAvailableNodesQuery, ListCardPurchasesResponse,
         ListRentalsQuery, PublicDeploymentMetadataResponse, RegenerateShareTokenResponse,
-        RegisterSshKeyRequest, RentalResponse, RentalStatusWithSshResponse, RentalUsageResponse,
-        ScaleDeploymentRequest, ScaleDistributedRequest, ShareTokenStatusResponse, SshKeyResponse,
-        UsageHistoryResponse, WaitOptions, WaitResult,
+        RegisterSshKeyRequest, RentalResponse, RentalStatusWithSshResponse, RentalUsageDetails,
+        RentalUsageResponse, ScaleDeploymentRequest, ScaleDistributedRequest,
+        ShareTokenStatusResponse, SshKeyResponse, UsageHistoryDetails, UsageHistoryResponse,
+        WaitOptions, WaitResult,
     },
     StartRentalApiRequest,
 };
@@ -895,12 +896,34 @@ impl TemplarClient {
         self.get("/billing/balance").await
     }
 
+    /// Read the prepaid balance and any company-covered usage at cost.
+    pub async fn get_balance_details(&self) -> Result<BalanceDetails> {
+        self.get("/billing/balance").await
+    }
+
     /// List usage history for authenticated user
     pub async fn list_usage_history(
         &self,
         limit: Option<u32>,
         offset: Option<u32>,
     ) -> Result<UsageHistoryResponse> {
+        self.usage_history(limit, offset).await
+    }
+
+    /// Read the original funding decision alongside each rental's usage.
+    pub async fn list_usage_history_details(
+        &self,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> Result<UsageHistoryDetails> {
+        self.usage_history(limit, offset).await
+    }
+
+    async fn usage_history<T: DeserializeOwned>(
+        &self,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> Result<T> {
         let mut params = Vec::new();
         if let Some(limit) = limit {
             params.push(("limit", limit.to_string()));
@@ -924,6 +947,16 @@ impl TemplarClient {
     /// Get detailed usage for a specific rental
     pub async fn get_rental_usage(&self, rental_id: &str) -> Result<RentalUsageResponse> {
         let path = format!("/billing/usage/{}", rental_id);
+        self.get(&path).await
+    }
+
+    /// Read a single rental's usage and original funding decision.
+    /// Empty cost strings mean the amount is unavailable.
+    pub async fn get_rental_usage_details(
+        &self,
+        rental_id: &str,
+    ) -> Result<RentalUsageDetails<RentalUsageResponse>> {
+        let path = format!("/billing/usage/{rental_id}");
         self.get(&path).await
     }
 
@@ -1589,15 +1622,14 @@ impl TemplarClient {
             // Always track phase for timeout reporting
             last_phase = status.phase.clone();
 
-            // Check for ready state (Active or Running with sufficient replicas)
-            if matches!(status.state.as_str(), "Active" | "Running")
-                && status.replicas.ready >= status.replicas.desired
-            {
+            // Ready only when every desired replica (at least one) is serving
+            // and the phase is `ready`; `Active` alone means accepted.
+            if status.is_ready() {
                 return Ok(WaitResult::Ready(Box::new(status)));
             }
 
             // Check for failed state
-            if status.state == "Failed" {
+            if status.state == "Failed" || status.phase.as_deref() == Some("failed") {
                 let reason = status
                     .message
                     .unwrap_or_else(|| "Unknown error".to_string());
@@ -1618,7 +1650,15 @@ impl TemplarClient {
                 _ => poll_interval,
             };
 
-            tokio::time::sleep(sleep_duration).await;
+            // Never sleep past the deadline.
+            let remaining = timeout.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                return Ok(WaitResult::Timeout {
+                    last_state,
+                    last_phase,
+                });
+            }
+            tokio::time::sleep(sleep_duration.min(remaining)).await;
         }
     }
 
@@ -3025,6 +3065,97 @@ mod tests {
         assert_eq!(pods[0].name, "my-nginx-5d8f7b9c-abc12");
         assert_eq!(pods[0].status, "Running");
         assert_eq!(pods[0].node, Some("ip-172-31-18-204".to_string()));
+    }
+
+    /// Serves the given bodies in order, repeating the last one.
+    struct DeploymentSequence {
+        bodies: Vec<serde_json::Value>,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl wiremock::Respond for DeploymentSequence {
+        fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+            let i = self
+                .calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                .min(self.bodies.len() - 1);
+            ResponseTemplate::new(200).set_body_json(&self.bodies[i])
+        }
+    }
+
+    fn deployment_body(phase: &str, ready: u32, desired: u32) -> serde_json::Value {
+        json!({
+            "instanceName": "my-app",
+            "userId": "user123",
+            "namespace": "u-user123",
+            "state": "Active",
+            "url": "https://my-app.example.test",
+            "replicas": {"desired": desired, "ready": ready},
+            "createdAt": "2026-12-25T00:00:00Z",
+            "phase": phase,
+        })
+    }
+
+    async fn wait_client(bodies: Vec<serde_json::Value>) -> (MockServer, TemplarClient) {
+        let mock_server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/deployments/my-app"))
+            .respond_with(DeploymentSequence {
+                bodies,
+                calls: Default::default(),
+            })
+            .mount(&mock_server)
+            .await;
+        let client = ClientBuilder::default()
+            .base_url(mock_server.uri())
+            .with_tokens("test-token", "refresh-token")
+            .build()
+            .unwrap();
+        (mock_server, client)
+    }
+
+    #[tokio::test]
+    async fn test_wait_for_ready_ignores_active_before_replicas_are_ready() {
+        let (server, client) = wait_client(vec![
+            deployment_body("", 0, 0),
+            deployment_body("starting", 0, 1),
+            deployment_body("health_check", 1, 1),
+            deployment_body("ready", 1, 1),
+        ])
+        .await;
+        let options = WaitOptions {
+            timeout_secs: 30,
+            poll_interval_secs: 0,
+        };
+
+        let result = client
+            .wait_for_ready("my-app", options, None::<fn(Option<&str>, &_)>)
+            .await
+            .unwrap();
+        match result {
+            WaitResult::Ready(d) => {
+                assert_eq!(d.replicas.ready, 1);
+                assert_eq!(d.phase.as_deref(), Some("ready"));
+            }
+            other => panic!("expected ready, got {other:?}"),
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn test_wait_for_ready_times_out_on_zero_replicas() {
+        let (_server, client) = wait_client(vec![deployment_body("", 0, 0)]).await;
+        let options = WaitOptions {
+            timeout_secs: 1,
+            poll_interval_secs: 0,
+        };
+        let started = std::time::Instant::now();
+        let result = client
+            .wait_for_ready("my-app", options, None::<fn(Option<&str>, &_)>)
+            .await
+            .unwrap();
+        assert!(matches!(result, WaitResult::Timeout { .. }), "{result:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[tokio::test]

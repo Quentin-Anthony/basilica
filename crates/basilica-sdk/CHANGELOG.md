@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.38.1] - 2026-12-27
+
+### Added
+
+- **Card purchases report failed payment attempts.** `CardPurchaseSummary` gains
+  `failed_payment_attempts` (default `0`), `last_payment_failure` (a
+  cardholder-safe reason such as `card_declined`, `insufficient_funds` or
+  `authentication_failed`) and `last_payment_failed_at`. Older servers omit them
+  (#4536). Code that builds a `CardPurchaseSummary` with a struct literal must
+  now set the new fields.
+
+### Fixed
+
+- **`wait_for_ready` no longer reports a deployment ready early.** It returned
+  `Ready` for an `Active` deployment with `0/0` replicas, before the first status
+  update. New `DeploymentResponse::is_ready()` is the rule it now uses: state
+  `Active` (or `Running`), at least one replica desired, every desired replica
+  ready, and the phase, when reported, `ready` (new constant
+  `types::DEPLOYMENT_READY_PHASE`). `DeploymentResponse.replicas` and its counts
+  default to `0` when the API omits them, which is not ready; `ReplicaStatus`
+  implements `Default`.
+  `wait_for_ready` also stops on phase `failed` and no longer sleeps past its
+  timeout.
+
 ## [0.38.0] - 2026-12-24
 
 ### Changed

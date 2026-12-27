@@ -127,11 +127,21 @@ class DeploymentStatus:
 
     @property
     def is_ready(self) -> bool:
-        """Check if the deployment is fully ready."""
+        """Check if the deployment is fully ready.
+
+        Ready means the state is ``Active`` (or ``Running``), at least one
+        replica is desired and every desired replica is ready, and the phase,
+        when the API reports one, is ``ready``. Earlier phases such as
+        ``scheduling``, ``starting`` and ``health_check`` are not ready even if
+        the replica counts look complete. ``Active`` alone only means the
+        deployment was accepted.
+        """
+        phase = (self.phase or "").strip()
         return (
             self.state in ("Active", "Running")
-            and self.replicas_ready == self.replicas_desired
-            and self.replicas_ready > 0
+            and self.replicas_desired >= 1
+            and self.replicas_ready >= self.replicas_desired
+            and (not phase or phase == "ready")
         )
 
     @property

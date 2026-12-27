@@ -7,6 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.38.1] - 2026-12-27
+
+In version lockstep with tplr-sdk 0.38.1.
+
+### Added
+
+- **`tplr fund` waits as long as the checkout stays open and reports declined cards.**
+  It stopped waiting after 31 minutes, though checkout pages stay payable for 24
+  hours; it now waits until the checkout expires (Ctrl-C stops waiting, and a later
+  payment is still credited) and prints when the page closes. Each failed payment
+  attempt is shown as it happens, with the reason when it is safe to show (for
+  example insufficient funds, expired card, incorrect CVC or failed 3D Secure), and
+  an expired purchase says how many attempts failed. Needs a server that reports
+  failed attempts (#4536); older servers report none. A script that runs `tplr
+  fund` and waits for it can now block for up to 24 hours instead of 31 minutes;
+  after the first 30 minutes it polls every 30 seconds instead of every 5. Polling stops at once on an error that retrying cannot fix (signed out, no
+  access, purchase not found) instead of retrying until the deadline.
+
+### Fixed
+
+- **The CLI reads `~/.config/tplr/config.toml` and honours `TPLR_API_URL`.**
+  Unless `TPLR_CONFIG_PATH` pointed at it, the CLI's own config file was not
+  loaded, and `TPLR_API_URL` and `BASILICA_API_URL` were ignored, so neither
+  could point the CLI at another API. Without `TPLR_CONFIG_PATH` the CLI now
+  loads `~/.config/tplr/config.toml` when that file exists, and `TPLR_API_URL`
+  (else `BASILICA_API_URL`) sets the API URL, over the config file, as it does
+  in the Python SDK. When that file exists it is used instead of a
+  `config.toml` in the current directory or the older default locations;
+  `TPLR_CONFIG_PATH` (or the older `BASILCA_CONFIG_PATH`) still wins.
+- **`tplr deploy` waits until the deployment is serving.** `deploy`, `deploy vllm`,
+  `deploy sglang` and `deploy tau` reported "ready" as soon as the deployment
+  was `Active`, which it is from creation, often with `Replicas: 0/0` before the
+  first status update. They now wait until at least one replica is desired,
+  every desired replica is ready and the phase, when reported, is `ready`;
+  `scheduling`, `starting` and `health_check` keep the wait going. While waiting the spinner
+  shows the phase, the ready and desired replicas and the current step, and
+  `--show-phases` (always on for the templates) prints each new phase and step.
+  If the deployment is not ready within `--timeout`, the command exits non-zero
+  with the last phase and step and says the deployment is still running, with
+  its TTL; the wait no longer sleeps past `--timeout`. A brief API or network
+  error while polling is retried instead of ending the wait, and the wait now
+  also stops early if the deployment ends up `succeeded` or `cancelled` (and,
+  for `tplr deploy`, in phase `failed`). `--detach` is unchanged. With `--json`,
+  progress lines no longer go to stdout.
+- **`tplr --json deploy vllm|sglang|tau` honours the global `--json`.** It was
+  ignored; the result is now JSON, as with `tplr deploy vllm --json`.
+
 ## [0.38.0] - 2026-12-24
 
 In version lockstep with tplr-sdk 0.38.0. The first CLI release since 0.33.0: 0.34.0 to 0.37.0 were SDK-only releases.

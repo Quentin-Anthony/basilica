@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.38.1] - 2026-12-27
+
+### Fixed
+
+- **`DeploymentStatus.is_ready` checks the phase.** It also requires the phase,
+  when the API reports one, to be `ready`, so `scheduling`, `starting` and
+  `health_check` are not ready even if the replica counts look complete, and
+  `replicas_ready` greater than `replicas_desired` no longer counts as not ready.
+  `wait_until_ready()`, `wait_until_ready_async()` and the `deploy()` helpers
+  use it. A deployment response without replica counts is read as 0/0 (not
+  ready) instead of failing (through basilica-sdk).
+
 ## [0.38.0] - 2026-12-24
 
 ### Changed

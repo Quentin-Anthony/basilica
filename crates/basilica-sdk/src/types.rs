@@ -149,7 +149,7 @@ pub struct ApiRentalListItem {
     /// Port mappings for this rental
     #[serde(skip_serializing_if = "Option::is_none")]
     pub port_mappings: Option<Vec<basilica_verifier::rental::PortMapping>>,
-    /// Hourly cost rate for this rental (includes markup)
+    /// Hourly cost rate for this rental under its original funding decision
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hourly_cost: Option<f64>,
     /// Accumulated cost from billing service
@@ -178,6 +178,10 @@ pub struct HistoricalRentalItem {
     pub node_id: Option<String>,
     pub status: String,
     pub total_cost: String,
+    /// True for the company's at-cost expense, false for a prepaid charge.
+    /// Older servers omit the funding source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub company_covered: Option<bool>,
     pub hourly_rate: Option<f64>,
     pub started_at: chrono::DateTime<chrono::Utc>,
     pub stopped_at: chrono::DateTime<chrono::Utc>,
@@ -199,7 +203,12 @@ pub struct HistoricalRentalItem {
 pub struct HistoricalRentalsResponse {
     pub rentals: Vec<HistoricalRentalItem>,
     pub total_count: usize,
+    /// Legacy prepaid total. Company-covered usage is excluded.
     pub total_cost: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepaid_cost_usd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub company_cost_usd: Option<String>,
 }
 
 /// Rental status query parameters
@@ -457,7 +466,7 @@ pub struct SecureCloudRentalResponse {
     /// Ready-to-use SSH command
     pub ssh_command: Option<String>,
 
-    /// Hourly cost in USD (base_price × gpu_count × (1 + markup%/100))
+    /// Hourly cost in USD, excluding markup for company-covered work
     pub hourly_cost: f64,
 
     /// Whether this rental is a spot/preemptible instance
@@ -479,7 +488,7 @@ pub struct StopSecureCloudRentalResponse {
     /// Total rental duration in hours
     pub duration_hours: f64,
 
-    /// Total cost charged (billing's stored total for the rental). `0.0`
+    /// Total expense for this rental under its original funding decision. `0.0`
     /// is a real zero unless `cost_status` is `unknown`.
     pub total_cost: f64,
 
@@ -494,8 +503,7 @@ pub struct StopSecureCloudRentalResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub billing_status: Option<String>,
 
-    /// The rental's hourly rate in USD, markup included (the rate billing
-    /// charges), so a client can compute the cost of any interval.
+    /// The rental's hourly rate in USD, excluding markup for company-covered work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hourly_cost: Option<f64>,
 }
@@ -552,6 +560,19 @@ pub struct CardPurchaseSummary {
     /// Direct URL to the invoice PDF.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invoice_pdf: Option<String>,
+    /// Card payment attempts on this purchase that failed (declined, blocked
+    /// or failed authentication). The checkout page stays payable until
+    /// `expires_at`. 0 from servers that predate the field.
+    #[serde(default)]
+    pub failed_payment_attempts: u64,
+    /// Reason for the latest failed attempt, e.g. `card_declined`,
+    /// `insufficient_funds`, `expired_card`, `incorrect_cvc` or
+    /// `authentication_failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_payment_failure: Option<String>,
+    /// When the latest failed attempt happened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_payment_failed_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// Response from GET /card-payments/purchases.
@@ -579,6 +600,31 @@ pub struct BalanceResponse {
     pub last_updated: String,
 }
 
+/// Balance with optional sponsorship details. Older servers return just the prepaid balance.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct BalanceDetails {
+    #[serde(flatten)]
+    pub prepaid: BalanceResponse,
+    /// Applies to new eligible work. Check each existing rental's funding independently.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub company_covered: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staff_usage: Option<StaffUsage>,
+}
+
+/// This account's usage at cost for a UTC calendar month, in USD decimal strings.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct StaffUsage {
+    pub month: String,
+    /// Absent while any cost is missing or metering is stale.
+    pub cost_usd: Option<String>,
+    pub known_cost_usd: String,
+    pub incomplete: bool,
+    /// Keep the server's resource breakdown and freshness details in JSON and Python.
+    #[serde(flatten)]
+    pub details: serde_json::Map<String, serde_json::Value>,
+}
+
 // Usage History Types
 
 /// Individual rental usage record
@@ -601,6 +647,22 @@ pub struct RentalUsageRecord {
 pub struct UsageHistoryResponse {
     pub rentals: Vec<RentalUsageRecord>,
     pub total_count: u64,
+}
+
+/// Usage history with funding decisions captured when each rental started.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct UsageHistoryDetails {
+    pub rentals: Vec<RentalUsageDetails>,
+    pub total_count: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RentalUsageDetails<T = RentalUsageRecord> {
+    #[serde(flatten)]
+    pub usage: T,
+    /// When true the amounts are company costs. Absence means funding was not reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub company_covered: Option<bool>,
 }
 
 /// Time-series usage data point
@@ -961,10 +1023,15 @@ impl Default for WebSocketConfig {
 }
 
 /// Replica status for deployments
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// Missing counts deserialize as `0`, which [`DeploymentResponse::is_ready`]
+/// treats as not ready.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplicaStatus {
+    #[serde(default)]
     pub desired: u32,
+    #[serde(default)]
     pub ready: u32,
 }
 
@@ -1024,6 +1091,9 @@ pub struct DeploymentResponse {
     pub image: String,
     pub state: String,
     pub url: String,
+    /// Replica counts. The API can report `0/0` (or omit them) before the
+    /// deployment's first status update; see [`DeploymentResponse::is_ready`].
+    #[serde(default)]
     pub replicas: ReplicaStatus,
     pub created_at: String,
     /// Whether deployment is publicly accessible (no token required).
@@ -1070,6 +1140,130 @@ pub struct DeploymentResponse {
     /// pod. `0` when no restarts have occurred or no pods exist.
     #[serde(default)]
     pub phase_progress: i32,
+}
+
+/// The phase the API reports once every desired replica is serving.
+pub const DEPLOYMENT_READY_PHASE: &str = "ready";
+
+impl DeploymentResponse {
+    /// Whether the deployment is serving traffic.
+    ///
+    /// A deployment is ready only when all of these hold:
+    ///
+    /// - its state is `Active` (or `Running`);
+    /// - it wants at least one replica and every desired replica is ready
+    ///   (`replicas.ready >= replicas.desired >= 1`), so missing or zero counts
+    ///   are not ready;
+    /// - the phase, when the API reports one, is `ready`. Earlier phases such
+    ///   as `scheduling`, `starting` and `health_check` are not ready even if
+    ///   the replica counts look complete.
+    ///
+    /// The `Active` state alone only means the deployment was accepted: it is
+    /// `Active` from creation while a node is still being found.
+    pub fn is_ready(&self) -> bool {
+        let state_ok = matches!(self.state.as_str(), "Active" | "Running");
+        let replicas_ok =
+            self.replicas.desired >= 1 && self.replicas.ready >= self.replicas.desired;
+        let phase_ok = match self.phase.as_deref().map(str::trim) {
+            None | Some("") => true,
+            Some(phase) => phase == DEPLOYMENT_READY_PHASE,
+        };
+        state_ok && replicas_ok && phase_ok
+    }
+}
+
+#[cfg(test)]
+mod readiness_tests {
+    use super::*;
+
+    fn status(state: &str, phase: Option<&str>, ready: u32, desired: u32) -> DeploymentResponse {
+        serde_json::from_value(serde_json::json!({
+            "instanceName": "uuid-1",
+            "userId": "user-1",
+            "namespace": "u-user-1",
+            "state": state,
+            "url": "https://uuid-1.example.test",
+            "replicas": { "desired": desired, "ready": ready },
+            "createdAt": "2026-12-25T00:00:00Z",
+            "phase": phase,
+        }))
+        .expect("valid deployment response")
+    }
+
+    #[test]
+    fn active_with_no_ready_replica_is_not_ready() {
+        assert!(!status("Active", Some("scheduling"), 0, 1).is_ready());
+        assert!(!status("Active", None, 0, 1).is_ready());
+    }
+
+    #[test]
+    fn active_ready_phase_with_all_replicas_is_ready() {
+        assert!(status("Active", Some("ready"), 1, 1).is_ready());
+        assert!(status("Active", Some("ready"), 2, 2).is_ready());
+        assert!(status("Running", None, 1, 1).is_ready());
+    }
+
+    #[test]
+    fn zero_desired_replicas_is_not_ready() {
+        // What the API returns before the deployment's first status update.
+        assert!(!status("Active", Some(""), 0, 0).is_ready());
+        assert!(!status("Active", None, 0, 0).is_ready());
+        assert!(!status("Active", Some("ready"), 0, 0).is_ready());
+    }
+
+    #[test]
+    fn missing_replicas_is_not_ready() {
+        let response: DeploymentResponse = serde_json::from_value(serde_json::json!({
+            "instanceName": "uuid-1",
+            "userId": "user-1",
+            "namespace": "u-user-1",
+            "state": "Active",
+            "url": "https://uuid-1.example.test",
+            "createdAt": "2026-12-25T00:00:00Z",
+        }))
+        .expect("replicas is optional on the wire");
+        assert_eq!(response.replicas.desired, 0);
+        assert_eq!(response.replicas.ready, 0);
+        assert!(!response.is_ready());
+
+        let partial: DeploymentResponse = serde_json::from_value(serde_json::json!({
+            "instanceName": "uuid-1",
+            "userId": "user-1",
+            "namespace": "u-user-1",
+            "state": "Active",
+            "url": "https://uuid-1.example.test",
+            "replicas": { "desired": 1 },
+            "createdAt": "2026-12-25T00:00:00Z",
+        }))
+        .expect("replica counts are optional on the wire");
+        assert!(!partial.is_ready());
+    }
+
+    #[test]
+    fn startup_phases_are_not_ready_even_with_full_counts() {
+        for phase in [
+            "pending",
+            "scheduling",
+            "pulling",
+            "initializing",
+            "storage_sync",
+            "starting",
+            "health_check",
+            "degraded",
+        ] {
+            assert!(
+                !status("Active", Some(phase), 1, 1).is_ready(),
+                "phase {phase} must not be ready"
+            );
+        }
+    }
+
+    #[test]
+    fn non_active_states_are_not_ready() {
+        for state in ["Pending", "Failed", "Terminating", "Suspended"] {
+            assert!(!status(state, Some("ready"), 1, 1).is_ready());
+        }
+    }
 }
 
 /// Deployment summary for list responses
@@ -1940,6 +2134,95 @@ pub struct VolumeOperationResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn balance_details_preserve_prepaid_and_optional_staff_report() {
+        use serde_json::{from_value, json, to_value};
+        let mut response = json!({"balance":"0.00","last_updated":"2026-12-17T08:00:00Z"});
+        let legacy: BalanceDetails = from_value(response.clone()).unwrap();
+        assert_eq!(legacy.company_covered, None);
+        assert_eq!(to_value(legacy).unwrap(), response);
+
+        response["company_covered"] = json!(true);
+        response["staff_usage"] = json!({
+            "month": "2026-12", "incomplete": true, "cost_usd": null,
+            "known_cost_usd": "100.00456789", "active_resources": [{"stale": true}]
+        });
+        let old_client: BalanceResponse = from_value(response.clone()).unwrap();
+        assert_eq!(old_client.balance, "0.00");
+        let staff: BalanceDetails = from_value(response.clone()).unwrap();
+        assert_eq!(staff.prepaid.balance, "0.00");
+        assert_eq!(staff.company_covered, Some(true));
+        assert_eq!(staff.staff_usage.as_ref().unwrap().cost_usd, None);
+        assert_eq!(to_value(staff).unwrap(), response);
+    }
+
+    #[test]
+    fn history_distinguishes_prepaid_and_company_expense() {
+        use serde_json::{from_value, json, to_value};
+        let mut response = json!({
+            "rentals": [{
+                "rental_id": "r1", "status": "Stopped", "total_cost": "40.00",
+                "started_at": "2026-12-17T08:00:00Z", "stopped_at": "2026-12-17T10:00:00Z",
+                "duration_seconds": 7200, "gpu_count": 1, "cloud_type": "secure",
+                "compute_type": "gpu"
+            }],
+            "total_cost": "40.00", "total_count": 1
+        });
+        let legacy: HistoricalRentalsResponse = from_value(response.clone()).unwrap();
+        let legacy = to_value(legacy).unwrap();
+        assert!(legacy.get("prepaid_cost_usd").is_none());
+        assert!(legacy.get("company_cost_usd").is_none());
+        assert!(legacy["rentals"][0].get("company_covered").is_none());
+
+        let second = response["rentals"][0].clone();
+        response["rentals"].as_array_mut().unwrap().push(second);
+        response["rentals"][0]["company_covered"] = json!(false);
+        response["rentals"][1]["rental_id"] = json!("r2");
+        response["rentals"][1]["company_covered"] = json!(true);
+        response["rentals"][1]["total_cost"] = json!("100.00");
+        response["total_count"] = json!(2);
+        response["prepaid_cost_usd"] = json!("40.00");
+        response["company_cost_usd"] = json!("100.00");
+        let history: HistoricalRentalsResponse = from_value(response).unwrap();
+        assert_eq!(history.total_cost, "40.00");
+        assert_eq!(history.prepaid_cost_usd.as_deref(), Some("40.00"));
+        assert_eq!(history.company_cost_usd.as_deref(), Some("100.00"));
+        assert_eq!(history.rentals[0].company_covered, Some(false));
+        assert_eq!(history.rentals[1].company_covered, Some(true));
+    }
+
+    #[test]
+    fn usage_funding_is_independent_per_rental() {
+        use serde_json::{from_value, json, to_value};
+        let row = json!({
+            "rental_id":"r1","node_id":"node","status":"Active",
+            "hourly_rate":"1.25","current_cost":"2.50",
+            "start_time":"2026-12-17T08:00:00Z","last_updated":"2026-12-17T10:00:00Z"
+        });
+        for covered in [None, Some(false), Some(true)] {
+            let mut wire = row.clone();
+            if let Some(value) = covered {
+                wire["company_covered"] = json!(value);
+            }
+            let usage: RentalUsageDetails = from_value(wire.clone()).unwrap();
+            assert_eq!(usage.company_covered, covered);
+            assert_eq!(to_value(usage).unwrap(), wire);
+        }
+    }
+
+    #[test]
+    fn single_rental_funding_preserves_an_unavailable_cost() {
+        use serde_json::{from_value, json, to_value};
+        let wire = json!({
+            "rental_id": "r1", "data_points": [], "summary": null,
+            "total_cost": "", "company_covered": true
+        });
+        let usage: RentalUsageDetails<RentalUsageResponse> = from_value(wire.clone()).unwrap();
+        assert_eq!(usage.company_covered, Some(true));
+        assert_eq!(usage.usage.total_cost, "");
+        assert_eq!(to_value(usage).unwrap(), wire);
+    }
 
     #[test]
     fn test_spread_mode_default() {

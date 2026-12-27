@@ -153,6 +153,26 @@ def test_page_html_includes_templar_theme_and_snapshot_hook():
     assert '<script id="snapshot" type="application/json">null</script>' in html
 
 
+def test_history_costs_distinguish_company_prepaid_and_unknown_funding():
+    uid = "10000000-0000-4000-8000-000000000001"
+    rows = rl_watch.history_rows({"rentals": [
+        {"name": "box", "total_cost": "40", "company_covered": False},
+        {"name": "old", "total_cost": "2"},
+        {"rental_id": f"rental-{uid}", "total_cost": "100", "company_covered": True},
+    ]})
+    history = rl_watch.history_index(rows)
+    events = [{"t": 1, "phase": "rented", "rental": name} for name in ("box", "old")]
+    rentals, warnings = rl_watch.rental_items(events, {}, 2, 3, history)
+    sessions = rl_watch.session_items([{"uid": uid}], [], {}, {}, 2, 3, history)
+    assert "prepaid" in rentals[0]["billed_source"]
+    assert "company covered at cost" in sessions[0]["billed_source"]
+    assert sessions[0]["billing"]["company_covered"] is True
+    cost = rl_watch.cost_summary(rentals + sessions + sessions, warnings, 1, None, 0, None)
+    assert cost["total"] == 142
+    assert cost["funding"] == {"company": 100, "prepaid": 40, "unknown": 2}
+    assert "funding" not in rl_watch.cost_summary(rentals[1:], [], 1, None, 0, None)
+
+
 def test_eval_series_falls_back_to_reward_when_accuracy_absent():
     store = rl_watch.RunStore()
     for line in SAMPLE_BYOT_GRPO_LINES:

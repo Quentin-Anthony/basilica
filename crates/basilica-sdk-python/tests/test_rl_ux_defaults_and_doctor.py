@@ -270,3 +270,18 @@ def test_doctor_preflight_happy_path_and_actionable_warnings():
     assert any("BYOT access" in e for e in blocked["errors"])
     assert any("$0.00" in e for e in blocked["errors"])
     assert any("no available GPU offerings" in e for e in blocked["errors"])
+
+
+@pytest.mark.parametrize("balance", ["0", "0.01"])
+def test_doctor_company_coverage_preserves_balance_and_access_checks(balance):
+    class Covered(_FakeCore):
+        def get_balance(self):
+            return {"balance": balance, "company_covered": True}
+
+    report = RlNamespace(Covered()).doctor(gpu_model="A100", gpu_count=8)
+    assert report["ready"] and report["companyCovered"]
+    assert report["balanceUsd"] == float(balance)
+    assert not report["warnings"]
+    blocked = RlNamespace(Covered(access={"byot": "none"})).doctor()
+    assert not blocked["ready"]
+    assert any("BYOT access" in error for error in blocked["errors"])

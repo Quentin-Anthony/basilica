@@ -35,6 +35,7 @@ use console::style;
 use dialoguer::Input;
 use futures::{stream, StreamExt};
 use reqwest::StatusCode;
+use rust_decimal::Decimal;
 use std::collections::HashMap;
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -444,27 +445,120 @@ fn format_total_hourly_cost(hourly_cost: f64) -> String {
     format!("${:.2}/h", display_cost)
 }
 
-fn accrued_cost<'a>(costs: impl IntoIterator<Item = Option<&'a str>>) -> rust_decimal::Decimal {
-    costs
-        .into_iter()
-        .flatten()
-        .filter_map(|cost| cost.parse::<rust_decimal::Decimal>().ok())
-        .sum()
+/// A missing amount cannot be aggregated as zero. Keep the distinction
+/// between unreported cost and a real zero in both active and historical totals.
+fn sum_cost<'a>(costs: impl IntoIterator<Item = Option<&'a str>>) -> Option<Decimal> {
+    costs.into_iter().try_fold(Decimal::ZERO, |total, cost| {
+        total.checked_add(cost?.parse().ok()?)
+    })
 }
 
-fn format_ps_footer(count: usize, hourly_cost: f64, accrued: rust_decimal::Decimal) -> String {
+fn format_cost(total: Option<Decimal>) -> String {
+    total
+        .map(|amount| format_usd(&amount.to_string()))
+        .unwrap_or_else(|| "Unavailable".into())
+}
+
+fn accrued_cost<'a>(costs: impl IntoIterator<Item = Option<&'a str>>) -> String {
+    format_cost(sum_cost(costs))
+}
+
+fn history_subtotal(rows: &[&HistoricalRentalItem], covered: Option<bool>) -> Option<Decimal> {
+    sum_cost(
+        rows.iter()
+            .filter(|r| r.company_covered == covered)
+            .map(|r| Some(r.total_cost.as_str())),
+    )
+}
+
+fn display_history_total(rows: &[&HistoricalRentalItem]) {
+    println!();
+    let display = |label: &str, covered| {
+        let cost = format_cost(history_subtotal(rows, covered));
+        println!("{}: {}", style(label).cyan(), style(cost).green().bold());
+    };
+    if rows.iter().all(|r| r.company_covered.is_none()) {
+        display("Total Cost", None);
+    } else {
+        display("Prepaid cost", Some(false));
+        display("Company cost", Some(true));
+        if rows.iter().any(|r| r.company_covered.is_none()) {
+            display("Unknown payer", None);
+        }
+    }
+}
+
+/// Keep the existing JSON layouts. Recalculate subtotals over only the rows
+/// returned by ps, since the API also includes storage and other products.
+fn history_json(
+    history: &HistoricalRentalsResponse,
+    category: Option<ComputeCategory>,
+) -> serde_json::Value {
+    use serde_json::json;
+    let mut rows: Vec<_> = history
+        .rentals
+        .iter()
+        .filter(|r| match r.cloud_type.as_str() {
+            "community" => category != Some(ComputeCategory::SecureCloud),
+            "secure" => category != Some(ComputeCategory::CommunityCloud),
+            _ => false,
+        })
+        .collect();
+    rows.sort_by_key(|r| std::cmp::Reverse(r.started_at));
+    let split = history.prepaid_cost_usd.is_some()
+        || history.company_cost_usd.is_some()
+        || rows.iter().any(|r| r.company_covered.is_some());
+    let mut output = if category == Some(ComputeCategory::CommunityCloud) {
+        let prepaid = history_subtotal(&rows, split.then_some(false));
+        json!({
+            "rentals": rows, "total_count": rows.len(),
+            "total_cost": prepaid.map(|amount| format!("{amount:.2}"))
+        })
+    } else {
+        let (community, secure): (Vec<_>, Vec<_>) = rows
+            .iter()
+            .copied()
+            .partition(|r| r.cloud_type == "community");
+        let (cpu, gpu): (Vec<_>, Vec<_>) = secure
+            .into_iter()
+            .partition(|r| is_secure_cpu_history_item(r));
+        let mut output = json!({
+            "secure_cloud_history": gpu,
+            "secure_cloud_cpu_history": cpu
+        });
+        if category.is_none() {
+            output["community_cloud_history"] = json!(community);
+        }
+        output
+    };
+    if split {
+        for (key, covered) in [("prepaid_cost_usd", false), ("company_cost_usd", true)] {
+            let amount = history_subtotal(&rows, Some(covered));
+            output[key] = json!(amount.map(|amount| {
+                if amount.scale() > 2 {
+                    amount.to_string()
+                } else {
+                    format!("{amount:.2}")
+                }
+            }));
+        }
+    }
+    output
+}
+
+fn format_ps_footer(count: usize, hourly_cost: f64, accrued: &str) -> String {
     format!(
         "Total rentals: {}\nCombined hourly price: {}\nAccrued cost: {}",
         count,
         format_total_hourly_cost(hourly_cost),
-        format_usd(&accrued.to_string())
+        accrued
     )
 }
 
-fn display_ps_footer(count: usize, hourly_cost: f64, accrued: rust_decimal::Decimal) {
+fn display_ps_footer(count: usize, hourly_cost: f64, accrued: String) {
     if std::io::stdout().is_terminal() {
         println!();
-        println!("{}", format_ps_footer(count, hourly_cost, accrued));
+        println!("{}", format_ps_footer(count, hourly_cost, &accrued));
     }
 }
 
@@ -1424,7 +1518,7 @@ pub async fn handle_ps(
                 complete_spinner_and_clear(spinner);
 
                 if output.is_json() {
-                    json_output(&history)?;
+                    json_output(&history_json(&history, compute_category))?;
                 } else {
                     // Filter to only community cloud rentals and sort by start time (most recent first)
                     let mut community_history: Vec<_> = history
@@ -1437,17 +1531,7 @@ pub async fn handle_ps(
                     table_output::display_rental_history(&community_history, output)?;
 
                     // Calculate total cost for community cloud only
-                    let total_cost: rust_decimal::Decimal = community_history
-                        .iter()
-                        .filter_map(|r| r.total_cost.parse::<rust_decimal::Decimal>().ok())
-                        .sum();
-
-                    println!();
-                    println!(
-                        "{}: {}",
-                        style("Total Cost").cyan(),
-                        style(format_usd(&total_cost.to_string())).green().bold()
-                    );
+                    display_history_total(&community_history);
                     println!("\nTotal: {} historical rentals", community_history.len());
 
                     display_ps_quick_start_commands();
@@ -1515,28 +1599,7 @@ pub async fn handle_ps(
                 complete_spinner_and_clear(spinner);
 
                 if output.is_json() {
-                    use serde_json::json;
-                    let mut secure_gpu_history: Vec<_> = history
-                        .rentals
-                        .iter()
-                        .filter(|r| r.cloud_type == "secure" && !is_secure_cpu_history_item(r))
-                        .cloned()
-                        .collect();
-                    secure_gpu_history.sort_by_key(|r| std::cmp::Reverse(r.started_at));
-
-                    let mut secure_cpu_history: Vec<_> = history
-                        .rentals
-                        .iter()
-                        .filter(|r| r.cloud_type == "secure" && is_secure_cpu_history_item(r))
-                        .cloned()
-                        .collect();
-                    secure_cpu_history.sort_by_key(|r| std::cmp::Reverse(r.started_at));
-
-                    let output = json!({
-                        "secure_cloud_history": secure_gpu_history,
-                        "secure_cloud_cpu_history": secure_cpu_history
-                    });
-                    json_output(&output)?;
+                    json_output(&history_json(&history, compute_category))?;
                 } else {
                     // Filter to only secure cloud rentals and sort by start time (most recent first)
                     let mut secure_gpu_history: Vec<_> = history
@@ -1556,19 +1619,7 @@ pub async fn handle_ps(
                     print_cloud_section_header("The Citadel (GPU) Rental History", true);
                     table_output::display_rental_history(&secure_gpu_history, output)?;
 
-                    let secure_gpu_total_cost: rust_decimal::Decimal = secure_gpu_history
-                        .iter()
-                        .filter_map(|r| r.total_cost.parse::<rust_decimal::Decimal>().ok())
-                        .sum();
-
-                    println!();
-                    println!(
-                        "{}: {}",
-                        style("Total Cost").cyan(),
-                        style(format_usd(&secure_gpu_total_cost.to_string()))
-                            .green()
-                            .bold()
-                    );
+                    display_history_total(&secure_gpu_history);
                     println!(
                         "\nTotal: {} historical Citadel (GPU) rentals",
                         secure_gpu_history.len()
@@ -1579,19 +1630,7 @@ pub async fn handle_ps(
                     print_cloud_section_header("The Citadel (CPU) History", false);
                     table_output::display_cpu_rental_history(&secure_cpu_history, output)?;
 
-                    let secure_cpu_total_cost: rust_decimal::Decimal = secure_cpu_history
-                        .iter()
-                        .filter_map(|r| r.total_cost.parse::<rust_decimal::Decimal>().ok())
-                        .sum();
-
-                    println!();
-                    println!(
-                        "{}: {}",
-                        style("Total Cost").cyan(),
-                        style(format_usd(&secure_cpu_total_cost.to_string()))
-                            .green()
-                            .bold()
-                    );
+                    display_history_total(&secure_cpu_history);
                     println!(
                         "\nTotal: {} historical Citadel (CPU) rentals",
                         secure_cpu_history.len()
@@ -1684,51 +1723,14 @@ pub async fn handle_ps(
                 // History mode: fetch from billing service (which stores ALL rental history)
                 let history_result = api_client.list_rental_history(Some(100)).await;
 
-                let history = match history_result {
-                    Ok(h) => h,
-                    Err(e) => {
-                        complete_spinner_error(spinner.clone(), "Failed to load rental history");
-                        warn!("Failed to load rental history: {}", e);
-                        HistoricalRentalsResponse {
-                            rentals: vec![],
-                            total_count: 0,
-                            total_cost: "0.00".to_string(),
-                        }
-                    }
-                };
+                let history = history_result.inspect_err(|_| {
+                    complete_spinner_error(spinner.clone(), "Failed to load rental history")
+                })?;
 
                 complete_spinner_and_clear(spinner);
 
                 if output.is_json() {
-                    use serde_json::json;
-                    // Split history by cloud type and sort by start time (most recent first)
-                    let mut community_history: Vec<_> = history
-                        .rentals
-                        .iter()
-                        .filter(|r| r.cloud_type == "community")
-                        .cloned()
-                        .collect();
-                    community_history.sort_by_key(|r| std::cmp::Reverse(r.started_at));
-                    let mut secure_gpu_history: Vec<_> = history
-                        .rentals
-                        .iter()
-                        .filter(|r| r.cloud_type == "secure" && !is_secure_cpu_history_item(r))
-                        .cloned()
-                        .collect();
-                    secure_gpu_history.sort_by_key(|r| std::cmp::Reverse(r.started_at));
-                    let mut secure_cpu_history: Vec<_> = history
-                        .rentals
-                        .iter()
-                        .filter(|r| r.cloud_type == "secure" && is_secure_cpu_history_item(r))
-                        .cloned()
-                        .collect();
-                    secure_cpu_history.sort_by_key(|r| std::cmp::Reverse(r.started_at));
-                    let output = json!({
-                        "community_cloud_history": community_history,
-                        "secure_cloud_history": secure_gpu_history,
-                        "secure_cloud_cpu_history": secure_cpu_history
-                    });
-                    json_output(&output)?;
+                    json_output(&history_json(&history, compute_category))?;
                 } else {
                     // Filter and sort by start time (most recent first)
                     let mut community_history: Vec<_> = history
@@ -1756,19 +1758,7 @@ pub async fn handle_ps(
                     print_cloud_section_header("The Bourse History", true);
                     table_output::display_rental_history(&community_history, output)?;
 
-                    let community_total_cost: rust_decimal::Decimal = community_history
-                        .iter()
-                        .filter_map(|r| r.total_cost.parse::<rust_decimal::Decimal>().ok())
-                        .sum();
-
-                    println!();
-                    println!(
-                        "{}: {}",
-                        style("Total Cost").cyan(),
-                        style(format_usd(&community_total_cost.to_string()))
-                            .green()
-                            .bold()
-                    );
+                    display_history_total(&community_history);
                     println!(
                         "\nTotal: {} historical Bourse rentals",
                         community_history.len()
@@ -1780,19 +1770,7 @@ pub async fn handle_ps(
                     print_cloud_section_header("The Citadel (GPU) History", false);
                     table_output::display_rental_history(&secure_gpu_history, output)?;
 
-                    let secure_gpu_total_cost: rust_decimal::Decimal = secure_gpu_history
-                        .iter()
-                        .filter_map(|r| r.total_cost.parse::<rust_decimal::Decimal>().ok())
-                        .sum();
-
-                    println!();
-                    println!(
-                        "{}: {}",
-                        style("Total Cost").cyan(),
-                        style(format_usd(&secure_gpu_total_cost.to_string()))
-                            .green()
-                            .bold()
-                    );
+                    display_history_total(&secure_gpu_history);
                     println!(
                         "\nTotal: {} historical Citadel (GPU) rentals",
                         secure_gpu_history.len()
@@ -1804,19 +1782,7 @@ pub async fn handle_ps(
                     print_cloud_section_header("The Citadel (CPU) History", false);
                     table_output::display_cpu_rental_history(&secure_cpu_history, output)?;
 
-                    let secure_cpu_total_cost: rust_decimal::Decimal = secure_cpu_history
-                        .iter()
-                        .filter_map(|r| r.total_cost.parse::<rust_decimal::Decimal>().ok())
-                        .sum();
-
-                    println!();
-                    println!(
-                        "{}: {}",
-                        style("Total Cost").cyan(),
-                        style(format_usd(&secure_cpu_total_cost.to_string()))
-                            .green()
-                            .bold()
-                    );
+                    display_history_total(&secure_cpu_history);
                     println!(
                         "\nTotal: {} historical Citadel (CPU) rentals",
                         secure_cpu_history.len()
@@ -3429,12 +3395,11 @@ mod tests {
         );
     }
     use super::{
-        citadel_offering_not_rentable, exec_status_result, format_ps_footer,
+        accrued_cost, citadel_offering_not_rentable, exec_status_result, format_ps_footer,
         format_total_hourly_cost, total_hourly_cost,
     };
     use crate::CliError;
     use basilica_common::ssh::SshCommandStatus;
-    use rust_decimal::Decimal;
 
     fn shell_status(code: i32) -> std::process::ExitStatus {
         std::process::Command::new("sh")
@@ -3529,9 +3494,52 @@ mod tests {
     }
 
     #[test]
+    fn partial_costs_never_report_a_complete_total() {
+        assert_eq!(accrued_cost([Some("1.5"), None]), "Unavailable");
+        assert_eq!(accrued_cost([Some("")]), "Unavailable");
+        assert_eq!(accrued_cost([Some("0")]), "$0.00");
+        assert_eq!(accrued_cost([Some("1.5"), Some("2.25")]), "$3.75");
+    }
+
+    #[test]
+    fn history_costs_use_the_payer_and_only_visible_rows() {
+        use serde_json::json;
+        let row = |id, cloud, covered, amount| {
+            json!({
+                "rental_id": id, "company_covered": covered,
+                "status":"Stopped", "total_cost": amount, "cloud_type": cloud,
+                "started_at":"2026-12-17T08:00:00Z","stopped_at":"2026-12-17T10:00:00Z",
+                "duration_seconds":7200, "compute_type":"gpu", "gpu_count":1
+            })
+        };
+        let history = serde_json::from_value(json!({
+            "rentals": [
+                row("r1","secure",false,"40"),
+                row("r2","secure",true,"100"),
+                row("r3","community",true,"0.0001"),
+                row("r4","storage",false,"1.00")
+            ],
+            "total_cost":"41.00", "total_count":4,
+            "prepaid_cost_usd":"41.00", "company_cost_usd":"100.0001"
+        }))
+        .unwrap();
+        let secure = super::history_json(&history, Some(super::ComputeCategory::SecureCloud));
+        assert_eq!(secure["prepaid_cost_usd"], "40.00");
+        assert_eq!(secure["company_cost_usd"], "100.00");
+        assert_eq!(secure["secure_cloud_history"][1]["company_covered"], true);
+        let combined = super::history_json(&history, None);
+        assert_eq!(combined["prepaid_cost_usd"], "40.00");
+        assert_eq!(combined["company_cost_usd"], "100.0001");
+        let bourse = super::history_json(&history, Some(super::ComputeCategory::CommunityCloud));
+        assert_eq!(bourse["total_cost"], "0.00");
+        assert_eq!(bourse["company_cost_usd"], "0.0001");
+        assert_eq!(bourse["total_count"], 1);
+    }
+
+    #[test]
     fn ps_footer_matches_the_human_output_contract() {
         assert_eq!(
-            format_ps_footer(3, 4.05, Decimal::new(2310, 2)),
+            format_ps_footer(3, 4.05, &accrued_cost([Some("23.10")])),
             "Total rentals: 3\nCombined hourly price: $4.05/h\nAccrued cost: $23.10"
         );
     }

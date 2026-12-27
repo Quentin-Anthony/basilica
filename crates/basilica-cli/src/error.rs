@@ -42,8 +42,13 @@ pub enum DeployError {
     #[error("Deployment '{name}' failed: {reason}")]
     DeploymentFailed { name: String, reason: String },
 
-    #[error("Deployment '{name}' timed out after {timeout_secs}s")]
-    Timeout { name: String, timeout_secs: u32 },
+    #[error("Deployment '{name}' was not ready after {timeout_secs}s: {detail}")]
+    Timeout {
+        name: String,
+        timeout_secs: u32,
+        /// Last phase and step, and what happens to the deployment next.
+        detail: String,
+    },
 
     #[error("Resource quota exceeded: {message}")]
     QuotaExceeded { message: String },

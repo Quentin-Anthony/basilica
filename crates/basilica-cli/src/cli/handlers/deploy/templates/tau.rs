@@ -14,7 +14,10 @@ use basilica_sdk::TemplarClient;
 use std::collections::HashMap;
 use std::env as std_env;
 
-use super::common::{create_with_retry, parse_env_vars, wait_for_ready, WaitResult};
+use super::common::{create_with_retry, parse_env_vars};
+use crate::cli::handlers::deploy::wait::{
+    timeout_error, wait_for_ready, WaitConfig, WaitResult, WaitStyle,
+};
 
 /// Default Tau Docker image
 const TAU_IMAGE: &str = "ghcr.io/templar-labs/basilica-tau:latest";
@@ -90,6 +93,7 @@ pub async fn handle_tau_deploy(
     };
 
     let spinner = create_spinner(&format!("Creating Tau summons '{}'...", name));
+    let requested_replicas = request.replicas;
     let response = create_with_retry(client, request).await?;
     complete_spinner_and_clear(spinner);
 
@@ -99,7 +103,16 @@ pub async fn handle_tau_deploy(
             .to_string();
 
     if !common.detach {
-        let result = wait_for_ready(client, &actual_name, common.timeout, "Tau").await?;
+        let wait_config = WaitConfig {
+            timeout_secs: common.timeout,
+            requested_replicas,
+            style: WaitStyle::Template {
+                service_name: "Tau",
+            },
+            quiet: common.json,
+            poll_interval: None,
+        };
+        let result = wait_for_ready(client, &actual_name, &wait_config).await?;
 
         match result {
             WaitResult::Ready(deployment) => {
@@ -115,11 +128,13 @@ pub async fn handle_tau_deploy(
                     reason,
                 }));
             }
-            WaitResult::Timeout => {
-                return Err(CliError::Deploy(DeployError::Timeout {
-                    name: display,
-                    timeout_secs: common.timeout,
-                }));
+            WaitResult::Timeout(last) => {
+                return Err(timeout_error(
+                    &display,
+                    common.timeout,
+                    last.as_deref(),
+                    common.ttl,
+                ));
             }
         }
     } else if common.json {

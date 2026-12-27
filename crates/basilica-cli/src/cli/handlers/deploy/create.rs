@@ -1,9 +1,10 @@
 //! Deployment creation with phase tracking
 
+use super::wait::{timeout_error, wait_for_ready, WaitConfig, WaitResult, WaitStyle};
 use crate::cli::commands::DeployCommand;
 use crate::cli::commands::{SpreadModeArg, TopologySpreadOptions};
 use crate::error::{CliError, DeployError};
-use crate::output::{print_info, print_success};
+use crate::output::print_success;
 use crate::progress::{complete_spinner_and_clear, create_spinner};
 use crate::source::{Framework, SourcePackager, SourceType};
 use basilica_sdk::types::{
@@ -12,7 +13,7 @@ use basilica_sdk::types::{
     StorageSpec, TopologySpreadConfig, WebSocketConfig,
 };
 use basilica_sdk::TemplarClient;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Maximum retries for transient failures
 const MAX_RETRIES: u32 = 3;
@@ -121,13 +122,16 @@ pub async fn handle_create(
 
     // 15. Wait for ready if not detached
     if !cmd.lifecycle.detach {
-        let result = wait_for_ready_with_phases(
-            client,
-            &actual_name,
-            cmd.lifecycle.timeout,
-            cmd.show_phases,
-        )
-        .await?;
+        let wait_config = WaitConfig {
+            timeout_secs: cmd.lifecycle.timeout,
+            requested_replicas: cmd.naming.replicas,
+            style: WaitStyle::Generic {
+                show_phases: cmd.show_phases,
+            },
+            quiet: cmd.json,
+            poll_interval: None,
+        };
+        let result = wait_for_ready(client, &actual_name, &wait_config).await?;
 
         match result {
             WaitResult::Ready(mut deployment) => {
@@ -164,13 +168,15 @@ pub async fn handle_create(
                     reason,
                 }));
             }
-            WaitResult::Timeout => {
+            WaitResult::Timeout(last) => {
                 // Fetch events to help diagnose the timeout
                 fetch_and_print_events(client, &actual_name).await;
-                return Err(CliError::Deploy(DeployError::Timeout {
-                    name: display,
-                    timeout_secs: cmd.lifecycle.timeout,
-                }));
+                return Err(timeout_error(
+                    &display,
+                    cmd.lifecycle.timeout,
+                    last.as_deref(),
+                    cmd.lifecycle.ttl,
+                ));
             }
         }
     } else if cmd.json {
@@ -265,125 +271,6 @@ fn extract_quota_message(error: &basilica_sdk::error::ApiError) -> String {
         basilica_sdk::error::ApiError::QuotaExceeded { message } => message.clone(),
         basilica_sdk::error::ApiError::ApiResponse { message, .. } => message.clone(),
         _ => error.to_string(),
-    }
-}
-
-/// Result of waiting for deployment
-enum WaitResult {
-    Ready(Box<DeploymentResponse>),
-    Failed(String),
-    Timeout,
-}
-
-/// Wait for deployment with phase-aware progress display
-async fn wait_for_ready_with_phases(
-    client: &TemplarClient,
-    name: &str,
-    timeout_secs: u32,
-    verbose: bool,
-) -> Result<WaitResult, CliError> {
-    let start = Instant::now();
-    let timeout = Duration::from_secs(timeout_secs as u64);
-    let mut last_phase: Option<String> = None;
-    let mut spinner = create_spinner("Waiting for summons...");
-
-    loop {
-        if start.elapsed() > timeout {
-            complete_spinner_and_clear(spinner);
-            return Ok(WaitResult::Timeout);
-        }
-
-        let status = client.get_deployment(name).await.map_err(CliError::Api)?;
-
-        // Update phase display
-        if let Some(ref phase) = status.phase {
-            if last_phase.as_ref() != Some(phase) {
-                complete_spinner_and_clear(spinner);
-
-                if verbose {
-                    let phase_msg = format_phase_message(phase, &status);
-                    print_info(&phase_msg);
-                }
-
-                // Phase 4 (ADR §7.2): append the container-state suffix to the
-                // spinner phase line so a stuck `starting` spinner immediately
-                // surfaces `(waiting: CrashLoopBackOff x3 restarts)` instead
-                // of misleading the operator into thinking the workload is
-                // progressing.
-                let container_suffix = super::helpers::container_status_suffix(&status)
-                    .or_else(|| super::helpers::failed_restart_suffix(phase, status.phase_progress))
-                    .unwrap_or_default();
-                spinner = create_spinner(&format!(
-                    "Phase: {} ({}/{}){}",
-                    phase, status.replicas.ready, status.replicas.desired, container_suffix
-                ));
-
-                last_phase = Some(phase.clone());
-            }
-
-            // Show progress for storage sync
-            if verbose && phase == "storage_sync" {
-                if let Some(ref progress) = status.progress {
-                    let pct = progress.percentage.unwrap_or(0.0);
-                    print_info(&format!("  Storage sync: {:.1}%", pct));
-                }
-            }
-        }
-
-        // Check terminal states
-        if status.state == "Active" && status.replicas.ready >= status.replicas.desired {
-            complete_spinner_and_clear(spinner);
-            return Ok(WaitResult::Ready(Box::new(status)));
-        }
-
-        if status.state == "Failed" {
-            complete_spinner_and_clear(spinner);
-            let reason = status
-                .message
-                .unwrap_or_else(|| "Unknown error".to_string());
-            return Ok(WaitResult::Failed(reason));
-        }
-
-        // Handle Terminating phase - summons is being deleted while we wait
-        if status.state == "Terminating" || status.phase.as_deref() == Some("terminating") {
-            complete_spinner_and_clear(spinner);
-            return Ok(WaitResult::Failed(
-                "Summons is being terminated - it may have been deleted externally".to_string(),
-            ));
-        }
-
-        // Dynamic sleep based on phase
-        let sleep_duration = match status.phase.as_deref() {
-            Some("scheduling") | Some("pulling") => Duration::from_secs(10),
-            Some("storage_sync") => Duration::from_secs(3),
-            _ => Duration::from_secs(5),
-        };
-
-        tokio::time::sleep(sleep_duration).await;
-    }
-}
-
-/// Format human-readable phase message
-fn format_phase_message(phase: &str, status: &DeploymentResponse) -> String {
-    match phase {
-        "pending" => "Summons created, waiting for scheduler...".to_string(),
-        "scheduling" => "Finding suitable node for summons...".to_string(),
-        "pulling" => "Pulling container image...".to_string(),
-        "initializing" => "Running init containers...".to_string(),
-        "storage_sync" => "Syncing storage volume...".to_string(),
-        "starting" => "Starting application container...".to_string(),
-        "health_check" => "Running health checks...".to_string(),
-        "ready" => format!(
-            "Summons ready! {}/{} replicas running",
-            status.replicas.ready, status.replicas.desired
-        ),
-        "degraded" => format!(
-            "Summons degraded: {}/{} replicas ready",
-            status.replicas.ready, status.replicas.desired
-        ),
-        "failed" => "Summons failed".to_string(),
-        "terminating" => "Summons is being terminated...".to_string(),
-        _ => format!("Phase: {}", phase),
     }
 }
 

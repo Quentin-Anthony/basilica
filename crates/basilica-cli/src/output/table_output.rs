@@ -1339,6 +1339,15 @@ fn historical_rental_name(rental: &HistoricalRentalItem) -> String {
         .unwrap_or_else(|| rental.rental_id.clone())
 }
 
+fn historical_rental_cost(rental: &HistoricalRentalItem) -> String {
+    let amount = format_usd(&rental.total_cost);
+    match rental.company_covered {
+        Some(true) => format!("{amount} (company)"),
+        Some(false) => format!("{amount} (prepaid)"),
+        None => amount,
+    }
+}
+
 fn render_rental_history_with_context(
     rentals: &[&HistoricalRentalItem],
     output: ResolvedOutput,
@@ -1369,7 +1378,7 @@ fn render_rental_history_with_context(
     let mut rows: Vec<HistoryRow> = rentals
         .iter()
         .map(|rental| {
-            let total_cost = format_usd(&rental.total_cost);
+            let total_cost = historical_rental_cost(rental);
 
             HistoryRow {
                 name: historical_rental_name(rental),
@@ -1509,7 +1518,7 @@ fn render_cpu_rental_history_with_context(
     let mut rows: Vec<CpuHistoryRow> = rentals
         .iter()
         .map(|rental| {
-            let total_cost = format_usd(&rental.total_cost);
+            let total_cost = historical_rental_cost(rental);
 
             let rate = rental
                 .hourly_rate
@@ -2049,6 +2058,7 @@ mod tests {
 
     fn historical_rental_fixture() -> HistoricalRentalItem {
         HistoricalRentalItem {
+            company_covered: None,
             status_reason: None,
             name: Some("training-1".to_string()),
             rental_id: "rental-c1234567890".to_string(),
@@ -2527,6 +2537,29 @@ mod tests {
     }
 
     #[test]
+    fn compact_history_distinguishes_prepaid_from_company_expense() {
+        let mut old = historical_rental_fixture();
+        old.total_cost = "40".to_owned();
+        old.company_covered = Some(false);
+        let mut staff = historical_rental_fixture();
+        staff.total_cost = "100".to_owned();
+        staff.company_covered = Some(true);
+        let context = RenderContext {
+            is_tty: true,
+            width: Some(70),
+            now: DateTime::UNIX_EPOCH,
+        };
+        for render in [
+            render_rental_history_with_context,
+            render_cpu_rental_history_with_context,
+        ] {
+            let rendered = render(&[&old, &staff], ResolvedOutput::Compact, context);
+            assert!(rendered.contains("$40.00 (prepaid)"));
+            assert!(rendered.contains("$100.00 (company)"));
+        }
+    }
+
+    #[test]
     fn history_compact_contains_only_name_and_total_cost() {
         let rental = historical_rental_fixture();
         let context = RenderContext {
@@ -3001,6 +3034,9 @@ mod tests {
             // the CLI never reaches for it — the public contract is that
             // the hosted invoice page carries the PDF link.
             invoice_pdf: None,
+            failed_payment_attempts: 0,
+            last_payment_failure: None,
+            last_payment_failed_at: None,
         }
     }
 
@@ -3074,6 +3110,9 @@ mod tests {
             invoice_number: None,
             hosted_invoice_url: hosted_invoice_url.map(String::from),
             invoice_pdf: None,
+            failed_payment_attempts: 0,
+            last_payment_failure: None,
+            last_payment_failed_at: None,
         }
     }
 

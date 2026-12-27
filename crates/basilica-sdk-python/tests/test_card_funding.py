@@ -163,3 +163,45 @@ def test_async_variants(api):
     assert fetched["status"] == "completed"
     assert listed == {"purchases": []}
     assert requests[0]["key"] == "order-2"
+
+
+def test_coverage_and_balance_survive_the_compiled_client(api):
+    client, requests, responses = api
+    stamp = "2026-12-20T08:00:00Z"
+    prepaid = {"balance": "0.00", "last_updated": stamp}
+    covered = {
+        **prepaid,
+        "company_covered": True,
+        "staff_usage": {
+            "cost_usd": None,
+            "known_cost_usd": "100.00000001",
+            "incomplete": True,
+            "month": "2026-12",
+            "active_resources": [{"resource_id": "gpu-1", "stale": True}],
+        },
+    }
+    usage = {
+        "rentals": [
+            {
+                "rental_id": f"gpu-{i}",
+                "node_id": "node",
+                "hourly_rate": "100",
+                "current_cost": "50",
+                "status": "Active",
+                "start_time": stamp,
+                "last_updated": stamp,
+                "company_covered": bool(i),
+            }
+            for i in range(2)
+        ],
+        "total_count": 2,
+    }
+    responses.extend([(200, prepaid), (200, covered), (200, usage)])
+    assert client.get_balance() == prepaid
+    assert client.get_balance() == covered
+    assert client.list_usage_history(limit=2) == usage
+    assert [r["path"] for r in requests] == [
+        "/billing/balance",
+        "/billing/balance",
+        "/billing/usage?limit=2&offset=0",
+    ]

@@ -922,7 +922,7 @@ impl TemplarClient {
         let response = py
             .detach(|| {
                 self.runtime
-                    .block_on(async move { client.get_balance().await })
+                    .block_on(async move { client.get_balance_details().await })
             })
             .map_err(|e| self.map_error_to_python(e))?;
 
@@ -941,7 +941,9 @@ impl TemplarClient {
         let response = py
             .detach(|| {
                 self.runtime.block_on(async move {
-                    client.list_usage_history(Some(limit), Some(offset)).await
+                    client
+                        .list_usage_history_details(Some(limit), Some(offset))
+                        .await
                 })
             })
             .map_err(|e| self.map_error_to_python(e))?;

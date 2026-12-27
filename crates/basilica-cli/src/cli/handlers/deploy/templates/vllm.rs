@@ -13,8 +13,11 @@ use basilica_sdk::types::{
 };
 use basilica_sdk::TemplarClient;
 
-use super::common::{create_with_retry, parse_env_vars, wait_for_ready, WaitResult};
+use super::common::{create_with_retry, parse_env_vars};
 use super::model_size::estimate_gpu_requirements;
+use crate::cli::handlers::deploy::wait::{
+    timeout_error, wait_for_ready, WaitConfig, WaitResult, WaitStyle,
+};
 
 /// Default vLLM Docker image
 const VLLM_IMAGE: &str = "vllm/vllm-openai:latest";
@@ -108,6 +111,7 @@ pub async fn handle_vllm_deploy(
     ));
 
     // Create deployment with retry
+    let requested_replicas = request.replicas;
     let response = create_with_retry(client, request).await?;
 
     complete_spinner_and_clear(spinner);
@@ -119,7 +123,16 @@ pub async fn handle_vllm_deploy(
 
     // Wait for ready if not detached
     if !common.detach {
-        let result = wait_for_ready(client, &actual_name, common.timeout, "vLLM").await?;
+        let wait_config = WaitConfig {
+            timeout_secs: common.timeout,
+            requested_replicas,
+            style: WaitStyle::Template {
+                service_name: "vLLM",
+            },
+            quiet: common.json,
+            poll_interval: None,
+        };
+        let result = wait_for_ready(client, &actual_name, &wait_config).await?;
 
         match result {
             WaitResult::Ready(deployment) => {
@@ -135,11 +148,13 @@ pub async fn handle_vllm_deploy(
                     reason,
                 }));
             }
-            WaitResult::Timeout => {
-                return Err(CliError::Deploy(DeployError::Timeout {
-                    name: display,
-                    timeout_secs: common.timeout,
-                }));
+            WaitResult::Timeout(last) => {
+                return Err(timeout_error(
+                    &display,
+                    common.timeout,
+                    last.as_deref(),
+                    common.ttl,
+                ));
             }
         }
     } else if common.json {

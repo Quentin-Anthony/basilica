@@ -75,6 +75,7 @@ class TestDeploymentAsyncMethods:
         mock_response.replicas.ready = 1
         mock_response.replicas.desired = 1
         mock_response.progress = None
+        mock_response.phase = "ready"
         deployment._client.get_deployment = MagicMock(return_value=mock_response)
 
         status = await deployment.status_async()
@@ -94,6 +95,7 @@ class TestDeploymentAsyncMethods:
         mock_response.replicas.ready = 1
         mock_response.replicas.desired = 1
         mock_response.progress = None
+        mock_response.phase = "ready"
         deployment._client.get_deployment = MagicMock(return_value=mock_response)
 
         asyncio_sleep_called = False
@@ -122,6 +124,7 @@ class TestDeploymentAsyncMethods:
         mock_response.replicas.ready = 1
         mock_response.replicas.desired = 1
         mock_response.progress = None
+        mock_response.phase = "ready"
         deployment._client.get_deployment = MagicMock(return_value=mock_response)
 
         dns_attempts = []
@@ -150,6 +153,7 @@ class TestDeploymentAsyncMethods:
         mock_response.replicas.ready = 0
         mock_response.replicas.desired = 1
         mock_response.progress = None
+        mock_response.phase = "ready"
         deployment._client.get_deployment = MagicMock(return_value=mock_response)
 
         with patch("asyncio.sleep", return_value=None):
@@ -171,6 +175,7 @@ class TestDeploymentAsyncMethods:
         mock_response.replicas.ready = 0
         mock_response.replicas.desired = 1
         mock_response.progress = None
+        mock_response.phase = "ready"
         deployment._client.get_deployment = MagicMock(return_value=mock_response)
 
         with pytest.raises(DeploymentFailed) as exc_info:
@@ -194,6 +199,7 @@ class TestDeploymentAsyncMethods:
         mock_response.replicas.ready = 0
         mock_response.replicas.desired = 1
         mock_response.progress = None
+        mock_response.phase = "ready"
         deployment._client.get_deployment = MagicMock(return_value=mock_response)
 
         with patch("asyncio.sleep", return_value=None):
@@ -287,6 +293,7 @@ class TestAsyncConcurrency:
             mock_response.replicas.ready = 1
             mock_response.replicas.desired = 1
             mock_response.progress = None
+            mock_response.phase = "ready"
             deployment._client.get_deployment = MagicMock(return_value=mock_response)
 
             with patch.object(deployment, "_is_dns_resolvable_async", return_value=True):

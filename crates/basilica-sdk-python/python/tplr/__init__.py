@@ -2145,7 +2145,12 @@ class TemplarClient:
         return self._client.get_deployment_events(instance_name, limit)
 
     def get_balance(self) -> Dict[str, Any]:
-        """Get account balance."""
+        """Get the prepaid balance and company coverage, when available.
+
+        For enrolled accounts, ``staff_usage`` reports company cost in USD
+        for the current UTC month. A null ``cost_usd`` means the report is
+        incomplete. Use ``list_usage_history`` for each rental's funding.
+        """
         return self._client.get_balance()
 
     def list_usage_history(self, limit: int = 50, offset: int = 0) -> Dict[str, Any]:

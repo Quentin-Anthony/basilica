@@ -15,6 +15,7 @@ mod metadata;
 mod share_token;
 pub mod templates;
 mod validation;
+pub mod wait;
 
 /// Handle all deploy subcommands (matches existing handler pattern)
 pub async fn handle_deploy(cmd: DeployCommand, config: &CliConfig) -> Result<(), CliError> {
@@ -40,7 +41,8 @@ pub async fn handle_deploy(cmd: DeployCommand, config: &CliConfig) -> Result<(),
     // Create authenticated client
     let client = create_authenticated_client(config).await?;
 
-    // Global output flags from parent command
+    // Global output flags from parent command (`tplr --json deploy vllm ...`
+    // sets only `cmd.json`, so the templates get it from here too)
     let json = cmd.json;
     let show_phases = cmd.show_phases;
 
@@ -91,13 +93,22 @@ pub async fn handle_deploy(cmd: DeployCommand, config: &CliConfig) -> Result<(),
             model,
             common,
             vllm,
-        }) => templates::handle_vllm_deploy(&client, model, common, vllm).await,
+        }) => {
+            let mut common = common;
+            common.json |= json;
+            templates::handle_vllm_deploy(&client, model, common, vllm).await
+        }
         Some(DeployAction::Sglang {
             model,
             common,
             sglang,
-        }) => templates::handle_sglang_deploy(&client, model, common, sglang).await,
-        Some(DeployAction::Tau { common, tau }) => {
+        }) => {
+            let mut common = common;
+            common.json |= json;
+            templates::handle_sglang_deploy(&client, model, common, sglang).await
+        }
+        Some(DeployAction::Tau { mut common, tau }) => {
+            common.json |= json;
             templates::handle_tau_deploy(&client, common, tau).await
         }
         None => {

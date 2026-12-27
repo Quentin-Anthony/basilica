@@ -1409,13 +1409,18 @@ class RlNamespace:
             errors.append(f"BYOT access is not granted: {detail}")
 
         balance_usd: Optional[float] = None
+        company_covered = False
         if hasattr(self._core, "get_balance"):
             try:
                 bal = self._core.get_balance()
+                company_covered = (
+                    bal.get("company_covered") if isinstance(bal, Mapping)
+                    else getattr(bal, "company_covered", None)
+                ) is True
                 raw_bal = bal.get("balance") if isinstance(bal, Mapping) else getattr(bal, "balance", None)
                 if raw_bal is not None:
                     balance_usd = float(raw_bal)
-                    if balance_usd <= 0.0:
+                    if not company_covered and balance_usd <= 0.0:
                         errors.append(
                             "account balance is $0.00; top up credits before launching a session"
                         )
@@ -1505,7 +1510,12 @@ class RlNamespace:
                             f"requested memory_gib={memory_gib} exceeds ~90% of max matching node RAM "
                             f"({max_node_ram_gb} GB; safe cap ~{safe_cap} GiB) and may stall in Scheduling"
                         )
-                if balance_usd is not None and min_hourly_usd is not None and 0.0 < balance_usd < min_hourly_usd:
+                if (
+                    not company_covered
+                    and balance_usd is not None
+                    and min_hourly_usd is not None
+                    and 0.0 < balance_usd < min_hourly_usd
+                ):
                     warnings.append(
                         f"balance (${balance_usd:.2f}) is below 1 hour of the cheapest matching node "
                         f"(${min_hourly_usd:.2f}/hr); session creation may fail the 1-hour credit gate"
@@ -1517,6 +1527,7 @@ class RlNamespace:
             "ready": len(errors) == 0,
             "byotAccess": byot_access,
             "balanceUsd": balance_usd,
+            **({"companyCovered": True} if company_covered else {}),
             "activePolicies": len(policies_list),
             "activeSessions": len(sessions_list),
             "matchingOfferingsCount": len(matching_offerings),

@@ -38,6 +38,15 @@ pub struct SandboxConfig {
     pub domain: Option<String>,
 }
 
+/// The API URL from `TPLR_API_URL`, else `BASILICA_API_URL`; blank values are ignored.
+pub(crate) fn api_url_from_env(get: impl Fn(&str) -> Option<String>) -> Option<String> {
+    ["TPLR_API_URL", "BASILICA_API_URL"].iter().find_map(|key| {
+        get(key)
+            .map(|v| v.trim().trim_end_matches('/').to_string())
+            .filter(|v| !v.is_empty())
+    })
+}
+
 /// API configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiConfig {
@@ -206,14 +215,40 @@ pub struct RegistrationCache {
 }
 
 impl CliConfig {
-    /// Load configuration using the common loader pattern
+    /// Load configuration using the common loader pattern, then the CLI's own
+    /// file and the API URL from the environment.
+    ///
+    /// The shared loader only searches its legacy locations, so without
+    /// `TPLR_CONFIG_PATH` the CLI's own `~/.config/tplr/config.toml` (see
+    /// [`Self::default_config_path`]) is loaded here when it exists.
     pub fn load() -> Result<Self, CliError> {
-        Ok(loader::load_config::<Self>().wrap_err("Failed to load config")?)
+        let explicit = std::env::var_os("TPLR_CONFIG_PATH").is_some()
+            || std::env::var_os("BASILCA_CONFIG_PATH").is_some();
+        let own = Self::default_config_path().ok().filter(|p| p.exists());
+        let mut config: Self = match own {
+            Some(path) if !explicit => {
+                loader::load_from_file::<Self>(&path).wrap_err("Failed to load config from file")?
+            }
+            _ => loader::load_config::<Self>().wrap_err("Failed to load config")?,
+        };
+        config.apply_env_overrides();
+        Ok(config)
     }
 
     /// Load configuration from specific file using the common loader pattern
     pub fn load_from_file(path: &Path) -> Result<Self, CliError> {
-        Ok(loader::load_from_file::<Self>(path).wrap_err("Failed to load config from file")?)
+        let mut config: Self =
+            loader::load_from_file::<Self>(path).wrap_err("Failed to load config from file")?;
+        config.apply_env_overrides();
+        Ok(config)
+    }
+
+    /// `TPLR_API_URL` (or the pre-rename `BASILICA_API_URL`) points the CLI at
+    /// another API, as it does the Python SDK; it wins over the config file.
+    fn apply_env_overrides(&mut self) {
+        if let Some(url) = api_url_from_env(|key| std::env::var(key).ok()) {
+            self.api.base_url = url;
+        }
     }
 
     /// Save configuration to specific path
@@ -344,6 +379,32 @@ impl CliCache {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn api_url_comes_from_tplr_then_basilica_env() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        assert_eq!(
+            api_url_from_env(env(&[
+                ("TPLR_API_URL", "https://api-staging.basilica.ai/"),
+                ("BASILICA_API_URL", "https://x")
+            ])),
+            Some("https://api-staging.basilica.ai".to_string())
+        );
+        assert_eq!(
+            api_url_from_env(env(&[("BASILICA_API_URL", "https://old.example")])),
+            Some("https://old.example".to_string())
+        );
+        assert_eq!(api_url_from_env(env(&[("TPLR_API_URL", "  ")])), None);
+        assert_eq!(api_url_from_env(env(&[])), None);
+    }
+
     use super::*;
 
     #[test]
