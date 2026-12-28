@@ -112,14 +112,14 @@ mod conversion_tests {
 
 /// Enum representing the type of rental offering (GPU or CPU-only)
 enum RentalOffering {
-    SecureCloud(basilica_common::types::GpuOffering),
+    SecureCloud(String),
     CpuOnly(basilica_sdk::types::CpuOffering),
 }
 
 impl RentalOffering {
     fn id(&self) -> &str {
         match self {
-            RentalOffering::SecureCloud(o) => &o.id,
+            RentalOffering::SecureCloud(id) => id,
             RentalOffering::CpuOnly(o) => &o.id,
         }
     }
@@ -860,6 +860,55 @@ pub async fn ensure_ssh_key_registered(
     }
 }
 
+pub async fn handle_cancel_start(
+    key: &str,
+    json: bool,
+    config: &CliConfig,
+) -> Result<(), CliError> {
+    use basilica_sdk::CancelRentalStart;
+    let api_client = create_authenticated_client(config).await?;
+    let status = api_client
+        .cancel_secure_cloud_rental_start(key)
+        .await
+        .map_err(CliError::Api)?;
+    let state = match status {
+        CancelRentalStart::Pending => "pending",
+        CancelRentalStart::Settled => "settled",
+    };
+    if json {
+        json_output(&serde_json::json!({"status": state}))?;
+    } else if status == CancelRentalStart::Pending {
+        print_info("Cancellation pending. Repeat cancel-start with the same key until settled.");
+    } else {
+        print_success("Cancellation settled");
+    }
+    Ok(())
+}
+
+fn new_rental_key(offering: &str, name: &str, ssh_id: &str) -> Result<String, CliError> {
+    if gate::current() != Interactivity::Interactive || !std::io::stderr().is_terminal() {
+        return Err(CliError::MissingInput {
+            field: "idempotency_key".into(),
+            hint: format!("Pass --offering-id {offering} --name {name} --ssh-public-key-id {ssh_id} and --idempotency-key with a saved key. Reuse it on retry."),
+        });
+    }
+    let key = uuid::Uuid::new_v4().to_string();
+    eprintln!("Save this private key before starting a NEW rental. For retries, decline and reuse your original key.");
+    eprintln!("tplr up --offering-id {offering} --name {name} --ssh-public-key-id {ssh_id} --idempotency-key {key}");
+    eprintln!(
+        "To cancel even after a lost response, use tplr cancel-start --idempotency-key {key}"
+    );
+    if !dialoguer::Confirm::new()
+        .with_prompt("Saved the key and ready to start a new rental?")
+        .default(false)
+        .interact()
+        .map_err(|e| CliError::Internal(e.into()))?
+    {
+        return Err(CliError::Internal(eyre!("Rental start declined")));
+    }
+    Ok(key)
+}
+
 /// Unified handler for both secure cloud (GPU) and CPU-only rentals
 async fn handle_rental_with_offering(
     api_client: basilica_sdk::TemplarClient,
@@ -872,18 +921,31 @@ async fn handle_rental_with_offering(
     let rental_noun = offering.rental_noun();
     let instance_noun = offering.instance_noun();
 
-    // Get SSH key ID (SSH key registration already done in handle_up)
-    let ssh_key_id = api_client
-        .get_ssh_key()
-        .await
-        .map_err(|e| CliError::Internal(eyre!(e)))?
-        .ok_or_else(|| {
-            CliError::Internal(
-                eyre!("No SSH key registered with Templar")
-                    .suggestion("Run 'tplr ssh-keys add' to register your SSH key"),
-            )
-        })?
-        .id;
+    // Pin the original ID on replay even if the account's SSH key changed.
+    let ssh_key_id = match options.ssh_public_key_id {
+        Some(id) => id,
+        None => {
+            api_client
+                .get_ssh_key()
+                .await
+                .map_err(|e| CliError::Internal(eyre!(e)))?
+                .ok_or_else(|| {
+                    CliError::Internal(
+                        eyre!("No SSH key registered with Templar")
+                            .suggestion("Run 'tplr ssh-keys add' to register your SSH key"),
+                    )
+                })?
+                .id
+        }
+    };
+
+    let key = match options.idempotency_key {
+        Some(key) => Some(key.0),
+        None if offering.id().starts_with("sc1-") => {
+            Some(new_rental_key(offering.id(), &name, &ssh_key_id)?)
+        }
+        None => None,
+    };
 
     // Start rental
     let spinner = create_spinner(&format!("Starting {}...", rental_type));
@@ -899,13 +961,18 @@ async fn handle_rental_with_offering(
 
     // Start the rental using the appropriate API method
     let response = match &offering {
-        RentalOffering::SecureCloud(_) => api_client
-            .start_secure_cloud_rental(request)
-            .await
-            .map_err(|e| {
-                complete_spinner_error(spinner.clone(), "Failed to start rental");
-                CliError::Api(e)
-            })?,
+        RentalOffering::SecureCloud(_) => match key {
+            Some(key) => {
+                api_client
+                    .start_secure_cloud_rental_with_key(request, &key)
+                    .await
+            }
+            None => api_client.start_secure_cloud_rental(request).await,
+        }
+        .map_err(|e| {
+            complete_spinner_error(spinner.clone(), "Failed to start rental");
+            CliError::Api(e)
+        })?,
         RentalOffering::CpuOnly(_) => api_client.start_cpu_rental(request).await.map_err(|e| {
             complete_spinner_error(spinner.clone(), &format!("Failed to start {}", rental_noun));
             CliError::Api(e)
@@ -1311,7 +1378,7 @@ async fn resolve_citadel_offering_by_id(
                 .find(|offering| offering.id == offering_id)
                 .cloned()
             {
-                return Ok(RentalOffering::SecureCloud(offering));
+                return Ok(RentalOffering::SecureCloud(offering.id));
             }
         }
         Err(e) => warn!("Failed to list Citadel GPU offerings: {}", e),
@@ -1415,6 +1482,49 @@ pub async fn handle_up(
 ) -> Result<(), CliError> {
     let api_client = create_authenticated_client(config).await?;
 
+    // A keyed replay must work during drain, without looking up current
+    // availability or silently registering a replacement SSH key.
+    if options.idempotency_key.is_some() {
+        // Clap also rejects these combinations with --offering-id. Keep
+        // direct handler calls from ignoring a conflicting purchase target.
+        if target.is_some() || compute.is_some() {
+            return Err(CliError::Internal(eyre!(
+                "A keyed start cannot specify a target or --compute"
+            )));
+        }
+        validate_no_community_cloud_options(&options)?;
+        let Some(id) = options
+            .offering_id
+            .take()
+            .filter(|id| id.starts_with("sc1-"))
+        else {
+            return Err(CliError::Internal(eyre!(
+                "--idempotency-key requires an sc1- offering ID"
+            )));
+        };
+        let name = resolve_rental_name(&mut options)?;
+        return handle_rental_with_offering(
+            api_client,
+            RentalOffering::SecureCloud(id),
+            name,
+            options,
+            config,
+        )
+        .await;
+    }
+
+    if options
+        .offering_id
+        .as_deref()
+        .is_some_and(|id| id.starts_with("sc1-"))
+        && (gate::current() != Interactivity::Interactive || !std::io::stderr().is_terminal())
+    {
+        return Err(CliError::MissingInput {
+            field: "idempotency_key".into(),
+            hint: "Pass --name and --idempotency-key with the original saved key.".into(),
+        });
+    }
+
     // Ensure SSH key is registered before proceeding (needed for both clouds)
     ensure_ssh_key_registered(&api_client).await?;
 
@@ -1461,7 +1571,7 @@ pub async fn handle_up(
             validate_no_community_cloud_options(&options)?;
             handle_rental_with_offering(
                 api_client,
-                RentalOffering::SecureCloud(offering),
+                RentalOffering::SecureCloud(offering.id),
                 name,
                 options,
                 config,

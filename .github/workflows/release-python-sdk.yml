@@ -37,10 +37,12 @@ jobs:
     steps:
       - name: Extract version
         id: version
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
         run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            TAG="${{ github.event.inputs.tag }}"
-            if [[ ! "$TAG" =~ ^basilica-sdk-python-v ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            TAG="$REQUESTED_TAG"
+            if [[ ! "$TAG" =~ ^basilica-sdk-python-v[[:alnum:].+_-]+$ ]]; then
               echo "Error: Tag must start with 'basilica-sdk-python-v' prefix"
               echo "Example: basilica-sdk-python-v0.1.0"
               exit 1
@@ -49,8 +51,8 @@ jobs:
             TAG="${GITHUB_REF#refs/tags/}"
           fi
           VERSION="${TAG#basilica-sdk-python-v}"
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-          echo "tag=$TAG" >> $GITHUB_OUTPUT
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "Releasing Python SDK version: $VERSION"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -247,7 +249,7 @@ jobs:
       - name: List distributions
         run: |
           ls -lh dist/
-          echo "Total files to upload: $(ls -1 dist/ | wc -l)"
+          echo "Total files to upload: $(find dist/ -type f | wc -l)"
 
       - name: Verify tplr-sdk wheels ship tplr and the basilica alias
         env:
@@ -338,7 +340,7 @@ jobs:
       - name: Generate checksums
         run: |
           cd dist
-          sha256sum * > SHA256SUMS
+          sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
 
       - name: Create Release
@@ -409,3 +411,11 @@ jobs:
           files: dist/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  verify-homebrew:
+    needs: [extract-version, create-github-release]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/verify-homebrew.yml
+    with:
+      sdk_tag: ${{ needs.extract-version.outputs.tag }}

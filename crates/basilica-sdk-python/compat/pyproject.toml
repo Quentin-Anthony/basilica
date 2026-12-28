@@ -37,8 +37,8 @@ dependencies = ["tplr-sdk==0.38.1"]
 publisher = ["tplr-sdk[publisher]==0.38.1"]
 
 [project.urls]
-Homepage = "https://tplr.ai"
-Documentation = "https://docs.tplr.ai"
+Homepage = "https://www.tplr.ai/"
+Documentation = "https://docs.tplr.ai/sdk"
 Repository = "https://github.com/templar-labs/basilica"
 "Replacement package" = "https://pypi.org/project/tplr-sdk/"
 

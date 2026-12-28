@@ -57,3 +57,41 @@ For `pypi`:
 4. Approve → PyPI receives the `tplr-sdk` upload.
 5. `publish-basilica-sdk` then waits for review; approve → PyPI receives the
    `basilica-sdk` transition package.
+
+## Verify the Homebrew tap
+
+[Verify Homebrew](../.github/workflows/verify-homebrew.yml) checks the public
+`templar-labs/homebrew-tap` formula against the latest stable CLI release and
+its published archives. Only the tap's scheduled reconciler updates the formula.
+The verifier uses its built-in read-only job token for GitHub API rate limits.
+The release repository needs no tap credentials.
+
+- **CLI.** The build creates a prerelease. Promotion to a stable
+  `basilica-cli-vX.Y.Z` starts verification and requires that version or a
+  newer stable CLI. Check all four platform archives before promotion.
+- **Python SDK.** The release workflow calls verification after publishing both
+  packages and their GitHub release, on tag pushes and manual runs. An SDK
+  release checks the latest stable CLI even if the two versions differ.
+- **Manual check.** Run **Verify Homebrew** on `main` to recheck the latest
+  stable CLI without publishing anything. After promoting a CLI tag that
+  predates the workflow, set `require_cli` to the expected version (for example
+  `1.2.3`) to guard against a stale release listing. Use the same check if
+  automation suppresses a release event.
+
+Allow up to 30 minutes for the tap to catch up. On failure, inspect the
+checker log, the CLI archives and checksums, and the
+[tap reconciliation runs](https://github.com/templar-labs/homebrew-tap/actions/workflows/reconcile.yml).
+The tap's **Run workflow** button only tests the candidate. After correcting
+the issue, wait for the next scheduled reconciliation or ask a tap maintainer
+to request an update with their existing access.
+
+```bash
+gh api repos/templar-labs/homebrew-tap/dispatches -f event_type=reconcile
+```
+
+Wait for the tap run to finish, then run **Verify Homebrew** on `main`.
+Leave release tags, binaries and PyPI uploads intact.
+
+To update the checker, review a signed tap commit and pin both its full SHA
+and the SHA-256 of `scripts/reconcile.py` in the verifier. Run the release
+checks before merging the pin update.

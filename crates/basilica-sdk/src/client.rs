@@ -85,6 +85,7 @@ use std::time::Duration;
 #[derive(Debug)]
 pub struct TemplarClient {
     pub(crate) http_client: reqwest::Client,
+    timeout: Duration,
     pub(crate) base_url: String,
     token_manager: Arc<TokenManager>,
 }
@@ -129,6 +130,7 @@ impl TemplarClient {
 
         Ok(Self {
             http_client,
+            timeout,
             base_url: base_url.into(),
             token_manager,
         })
@@ -1024,7 +1026,100 @@ impl TemplarClient {
         &self,
         request: crate::types::StartSecureCloudRentalRequest,
     ) -> Result<crate::types::SecureCloudRentalResponse> {
+        if request.offering_id.starts_with("sc1-") {
+            return Err(ApiError::InvalidRequest {
+                message: "This offering requires start_secure_cloud_rental_with_key".into(),
+            });
+        }
         self.post("/v2/secure-cloud/rentals/start", &request).await
+    }
+
+    /// Start or recover a GPU rental. For sc1- offerings persist the key before
+    /// sending and reuse the identical request and key after any lost response.
+    pub async fn start_secure_cloud_rental_with_key(
+        &self,
+        request: crate::types::StartSecureCloudRentalRequest,
+        idempotency_key: &str,
+    ) -> Result<crate::types::SecureCloudRentalResponse> {
+        let response = self
+            .keyed_rental_post("start", idempotency_key, Some(&request))
+            .await?;
+        self.handle_response(response).await
+    }
+
+    /// Cancel by original start key, even without a rental ID. A 404 can race
+    /// the initial request and is an error, never proof of settlement.
+    pub async fn cancel_secure_cloud_rental_start(
+        &self,
+        idempotency_key: &str,
+    ) -> Result<crate::types::CancelRentalStart> {
+        use crate::types::CancelRentalStart;
+        let response = self
+            .keyed_rental_post("cancel-start", idempotency_key, None)
+            .await?;
+        match response.status() {
+            StatusCode::ACCEPTED => Ok(CancelRentalStart::Pending),
+            StatusCode::NO_CONTENT => Ok(CancelRentalStart::Settled),
+            status => Err(ApiError::ApiResponse {
+                status: status.as_u16(),
+                message: "Unexpected cancellation response. Retry with the original key.".into(),
+            }),
+        }
+    }
+
+    async fn keyed_rental_post(
+        &self,
+        action: &str,
+        key: &str,
+        request: Option<&crate::types::StartSecureCloudRentalRequest>,
+    ) -> Result<Response> {
+        let invalid_key = || ApiError::InvalidRequest {
+            message: "Idempotency-Key must contain 1–128 visible ASCII characters without spaces"
+                .into(),
+        };
+        if !(1..=128).contains(&key.len()) || !key.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(invalid_key());
+        }
+        let mut header = reqwest::header::HeaderValue::from_str(key).map_err(|_| invalid_key())?;
+        header.set_sensitive(true);
+        // Redirects can forward custom headers across origins or turn the POST
+        // into a GET. Keep this policy local to the keyed mutation endpoints.
+        let mut builder = reqwest::Client::builder()
+            .timeout(self.timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?
+            .post(format!(
+                "{}/v2/secure-cloud/rentals/{action}",
+                self.base_url
+            ))
+            .header("Idempotency-Key", header);
+        if let Some(body) = request {
+            builder = builder.json(body);
+        }
+        let response = self.apply_auth(builder).await?.send().await?;
+        let status = response.status();
+        if !status.is_success() {
+            let text = response.text().await.unwrap_or_default();
+            // A valid key can be a JSON token (e.g. ":" or "false").
+            // Classify the intact envelope before redacting any echoed key.
+            let mut error = Self::classify_error_response(status, &text);
+            match &mut error {
+                ApiError::MissingAuthentication { message }
+                | ApiError::Authentication { message }
+                | ApiError::Authorization { message }
+                | ApiError::InsufficientBalance { message }
+                | ApiError::BadRequest { message }
+                | ApiError::Conflict { message }
+                | ApiError::Internal { message }
+                | ApiError::ApiResponse { message, .. }
+                | ApiError::NotFound { resource: message } => {
+                    *message = message.replace(key, "[redacted]");
+                }
+                _ => {}
+            }
+            return Err(error);
+        }
+        Ok(response)
     }
 
     /// Stop a secure cloud rental
@@ -1150,6 +1245,11 @@ impl TemplarClient {
         &self,
         request: crate::types::StartSecureCloudRentalRequest,
     ) -> Result<crate::types::SecureCloudRentalResponse> {
+        if request.offering_id.starts_with("sc1-") {
+            return Err(ApiError::InvalidRequest {
+                message: "This offering requires a keyed GPU start".into(),
+            });
+        }
         self.post("/v2/secure-cloud/cpu-rentals/start", &request)
             .await
     }
@@ -2231,6 +2331,140 @@ mod tests {
     use serde_json::json;
     use wiremock::matchers::{body_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn keyed_gpu_start_is_opt_in_except_for_sc1() {
+        let server = MockServer::start().await;
+        let client = ClientBuilder::default()
+            .base_url(server.uri())
+            .with_api_key("test-key")
+            .build()
+            .unwrap();
+        let mut request = crate::StartSecureCloudRentalRequest {
+            name: Some("r1".into()),
+            offering_id: format!("sc1-{}", "a".repeat(64)),
+            ssh_public_key_id: "ssh1".into(),
+            min_cuda_major: None,
+        };
+        assert!(client
+            .start_secure_cloud_rental(request.clone())
+            .await
+            .is_err());
+        assert!(client.start_cpu_rental(request.clone()).await.is_err());
+        for key in ["", "x y", " k", "x\n", "é", &"z".repeat(129)] {
+            assert!(client
+                .start_secure_cloud_rental_with_key(request.clone(), key)
+                .await
+                .is_err());
+            assert!(client.cancel_secure_cloud_rental_start(key).await.is_err());
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+
+        Mock::given(method("POST"))
+            .and(path("/v2/secure-cloud/rentals/start"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "name":"r1","rental_id":"id","deployment_id":"d1","provider":"cyan",
+                "status":"running","ssh_command":"ssh -p 2222 ubuntu@192.0.2.1","hourly_cost":1.0
+            })))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let key = "z".repeat(128);
+        let result = client
+            .start_secure_cloud_rental_with_key(request.clone(), &key)
+            .await
+            .unwrap();
+        assert_eq!(
+            result.ssh_command.as_deref(),
+            Some("ssh -p 2222 ubuntu@192.0.2.1")
+        );
+        request.offering_id = "legacy".into();
+        client.start_secure_cloud_rental(request).await.unwrap();
+        let received = server.received_requests().await.unwrap();
+        let keys = received[0]
+            .headers
+            .get_all("Idempotency-Key")
+            .iter()
+            .collect::<Vec<_>>();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0], key.as_str());
+        assert!(!received[1].headers.contains_key("Idempotency-Key"));
+    }
+
+    #[tokio::test]
+    async fn keyed_conflicts_classify_json_before_redacting_echoed_keys() {
+        let server = MockServer::start().await;
+        let client = ClientBuilder::default()
+            .base_url(server.uri())
+            .with_api_key("test-key")
+            .build()
+            .unwrap();
+        let request = crate::StartSecureCloudRentalRequest {
+            name: None,
+            offering_id: format!("sc1-{}", "a".repeat(64)),
+            ssh_public_key_id: "ssh1".into(),
+            min_cuda_major: None,
+        };
+        for key in ["e", ":", "false", "error", "private-\"key"] {
+            Mock::given(method("POST"))
+                .and(header("Idempotency-Key", key))
+                .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+                    "error": {
+                        "code": "IDEMPOTENCY_CONFLICT",
+                        "message": format!("conflict for {key}"),
+                        "timestamp": "2026-12-20T08:00:00Z",
+                        "retryable": false,
+                    }
+                })))
+                .expect(2)
+                .mount(&server)
+                .await;
+            let start = client
+                .start_secure_cloud_rental_with_key(request.clone(), key)
+                .await
+                .unwrap_err();
+            let cancel = client
+                .cancel_secure_cloud_rental_start(key)
+                .await
+                .unwrap_err();
+            for error in [start, cancel] {
+                assert!(
+                    matches!(error, ApiError::Conflict { message } if message == "conflict for [redacted]")
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn keyed_cancel_only_confirms_explicit_settlement_and_never_follows_redirects() {
+        use crate::CancelRentalStart;
+        for code in [202, 204, 200, 307, 400, 404, 503] {
+            let server = MockServer::start().await;
+            let client = ClientBuilder::default()
+                .base_url(server.uri())
+                .with_api_key("test-key")
+                .build()
+                .unwrap();
+            Mock::given(method("POST"))
+                .and(path("/v2/secure-cloud/rentals/cancel-start"))
+                .and(header("Idempotency-Key", "original-key"))
+                .respond_with(ResponseTemplate::new(code).insert_header("Location", "/elsewhere"))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let result = client
+                .cancel_secure_cloud_rental_start("original-key")
+                .await;
+            match code {
+                202 => assert_eq!(result.unwrap(), CancelRentalStart::Pending),
+                204 => assert_eq!(result.unwrap(), CancelRentalStart::Settled),
+                _ => assert!(result.is_err()),
+            }
+            let received = server.received_requests().await.unwrap();
+            assert_eq!(received.len(), 1);
+            assert!(received[0].body.is_empty());
+        }
+    }
 
     #[test]
     fn gone_keeps_its_status_and_message() {

@@ -1167,22 +1167,51 @@ impl TemplarClient {
     ///
     /// Args:
     ///     request: GPU rental request parameters
+    ///     idempotency_key: Reuse this key and the identical request on retry.
+    #[pyo3(signature = (request, idempotency_key=None))]
     fn start_secure_cloud_rental(
         &self,
         py: Python,
         request: types::StartSecureCloudRentalRequest,
+        idempotency_key: Option<String>,
     ) -> PyResult<types::SecureCloudRentalResponse> {
         let client = Arc::clone(&self.inner);
         let request = request.into();
-
         let response = py
             .detach(|| {
-                self.runtime
-                    .block_on(async move { client.start_secure_cloud_rental(request).await })
+                self.runtime.block_on(async move {
+                    match idempotency_key {
+                        Some(key) => {
+                            client
+                                .start_secure_cloud_rental_with_key(request, &key)
+                                .await
+                        }
+                        None => client.start_secure_cloud_rental(request).await,
+                    }
+                })
             })
             .map_err(|e| self.map_error_to_python(e))?;
-
         Ok(response.into())
+    }
+
+    /// Cancel by original start key. Returns pending or settled.
+    fn cancel_secure_cloud_rental_start(
+        &self,
+        py: Python,
+        idempotency_key: String,
+    ) -> PyResult<&'static str> {
+        let response = py
+            .detach(|| {
+                self.runtime.block_on(
+                    self.inner
+                        .cancel_secure_cloud_rental_start(&idempotency_key),
+                )
+            })
+            .map_err(|e| self.map_error_to_python(e))?;
+        Ok(match response {
+            basilica_sdk::CancelRentalStart::Pending => "pending",
+            basilica_sdk::CancelRentalStart::Settled => "settled",
+        })
     }
 
     /// Stop a secure cloud GPU rental

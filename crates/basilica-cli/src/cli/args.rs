@@ -168,7 +168,16 @@ impl Args {
                 options,
                 compute,
             } => {
-                handlers::gpu_rental::handle_up(target.clone(), options.clone(), *compute, config)
+                handlers::gpu_rental::handle_up(
+                    target.clone(),
+                    options.as_ref().clone(),
+                    *compute,
+                    config,
+                )
+                .await?;
+            }
+            Commands::CancelStart { idempotency_key } => {
+                handlers::gpu_rental::handle_cancel_start(&idempotency_key.0, self.json, config)
                     .await?;
             }
             Commands::Ps {

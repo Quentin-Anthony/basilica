@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `tplr fund` shows the server's own explanation when a card purchase is refused,
+  without an "Authorization error" prefix.
+
 ## [0.38.1] - 2026-12-27
 
 In version lockstep with tplr-sdk 0.38.1.

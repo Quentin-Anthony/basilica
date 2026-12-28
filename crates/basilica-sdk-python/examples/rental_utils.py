@@ -19,7 +19,7 @@ def parse_ssh_credentials(credentials: str) -> Tuple[str, str, int]:
     - 'user@host:port' (e.g., 'root@84.200.81.243:32776')
     - 'user@host' (defaults to port 22)
     - 'ssh user@host' (strips "ssh" prefix, defaults to port 22)
-    - 'ssh user@host -p port' (strips "ssh", extracts port)
+    - 'ssh user@host -p port' or 'ssh -p port user@host'
 
     Args:
         credentials: SSH credentials string
@@ -41,11 +41,13 @@ def parse_ssh_credentials(credentials: str) -> Tuple[str, str, int]:
 
         # Check for -p port flag (e.g., "user@host -p 2222")
         port = 22  # default
-        port_match = re.search(r'-p\s+(\d+)', creds)
+        port_match = re.search(r'(?:^|\s)-p\s+(\d+)(?=\s|$)', creds)
         if port_match:
             port = int(port_match.group(1))
             # Remove the -p flag from the string
-            creds = re.sub(r'\s+-p\s+\d+', '', creds).strip()
+            if not 1 <= port <= 65535:
+                raise ValueError(f"Invalid port number: {port}")
+            creds = (creds[:port_match.start()] + creds[port_match.end():]).strip()
 
         # Split user@host:port or user@host
         if '@' not in creds:

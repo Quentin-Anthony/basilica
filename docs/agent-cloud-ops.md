@@ -99,6 +99,36 @@ Create a rental:
 tplr up h200 --gpu-count 8 --compute secure-cloud
 ```
 
+For GPU offering IDs beginning with `sc1-`, save one private, unique start key
+(such as a UUID), the account, exact offering ID, registered SSH key ID and
+rental name before starting. The key must be 1–128 visible ASCII characters
+without spaces. Keep it out of shared logs and shell history. Use the saved
+values even if the offering disappears from the catalog. Disable shell tracing.
+
+```bash
+tplr up --offering-id "$OFFER_ID" --name "$RENTAL_NAME" --ssh-public-key-id "$SSH_ID" --idempotency-key="$START_KEY" --detach
+```
+
+If the response is lost, repeat that exact command. A different key requests
+a new purchase. In an interactive terminal the CLI can generate a key for a
+new rental and asks you to confirm you saved it before sending. Scripts must
+provide a key. Other GPU and CPU offerings keep their existing start commands.
+
+To abandon a keyed start even before receiving the rental ID, run
+`tplr --json cancel-start --idempotency-key="$START_KEY"`. Repeat with the
+same account and key while the status is `pending`. Only `settled` confirms
+completion. A 404 can race the initial start. Check the account and key and
+retry the same cancellation with backoff after a racing 404, transport error
+or 503. Do not submit another purchase while the outcome is unknown.
+
+The Rust SDK exposes `start_secure_cloud_rental_with_key(request, key)` and
+`cancel_secure_cloud_rental_start(key)` returning `CancelRentalStart::Pending`
+or `CancelRentalStart::Settled` for cancellation. The V2 API takes one
+`Idempotency-Key` header on `POST /v2/secure-cloud/rentals/start` for
+`sc1-` offerings. Supply the usual JSON request and omit `min_cuda_major`.
+Use the same header and **no body** for
+`POST /v2/secure-cloud/rentals/cancel-start` (202 pending, 204 settled).
+
 Operate the machine:
 
 ```bash
@@ -246,17 +276,25 @@ deployment = client.deploy(
 print(deployment.url)
 ```
 
-Secure-cloud rental:
+Secure-cloud rental using the saved values from the rentals section above
 
 ```python
+import os
 from tplr import TemplarClient
 
 client = TemplarClient()
-key = client.get_ssh_key() or client.register_ssh_key("agent-key")
-offering = sorted(client.list_secure_cloud_gpus(), key=lambda o: float(o.hourly_rate))[0]
-rental = client.start_secure_cloud_rental(offering_id=offering.id, ssh_public_key_id=key.id)
+offer = os.environ["OFFER_ID"]
+rental = client.start_secure_cloud_rental(
+    offering_id=offer,
+    ssh_public_key_id=os.environ["SSH_ID"],
+    name=os.environ["RENTAL_NAME"],
+    idempotency_key=os.environ["START_KEY"] if offer.startswith("sc1-") else None,
+)
 print(rental.ssh_command)
 ```
+
+To cancel by key, call `client.cancel_secure_cloud_rental_start(os.environ["START_KEY"])`
+and follow the same pending and retry rules as the CLI.
 
 Balance and usage:
 

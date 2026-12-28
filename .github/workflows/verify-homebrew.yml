@@ -1,0 +1,75 @@
+name: Verify Homebrew
+
+# CLI builds are prereleases. Check on promotion, never before the binaries
+# are public. Release Python SDK calls this workflow directly because events
+# created by GITHUB_TOKEN do not start a second release workflow.
+on:
+  release:
+    types: [released]
+  workflow_dispatch:
+    inputs:
+      require_cli:
+        description: Optional minimum stable CLI version (X.Y.Z)
+        type: string
+        required: false
+  workflow_call:
+    inputs:
+      sdk_tag:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'templar-labs/basilica' &&
+      (github.event_name != 'release' ||
+       (!github.event.release.draft && !github.event.release.prerelease &&
+        (startsWith(github.event.release.tag_name, 'basilica-cli-v') ||
+         startsWith(github.event.release.tag_name, 'basilica-sdk-python-v'))))
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Verify formula and published CLI archives
+        shell: bash
+        env:
+          MINIMUM_CLI: ${{ inputs.require_cli }}
+          RELEASE_TAG: ${{ inputs.sdk_tag || github.event.release.tag_name }}
+          TAP_READ_TOKEN: ${{ github.token }}
+          TAP_COMMIT: 829fd7dd07d93e43cb57a39eccd859170f6d8050
+          CHECKER_SHA256: a26b4fe8d9440853ddbe34773dd43188e86322bd37388465e33324dfa0df1ede
+        run: |
+          set -euo pipefail
+          args=(--check --wait-seconds 1800)
+          number='(0|[1-9][0-9]*)'
+          stable="${number}\.${number}\.${number}"
+          if [[ -n "$MINIMUM_CLI" ]]; then
+            if [[ ! "$MINIMUM_CLI" =~ ^${stable}$ ]]; then
+              echo '::error::Expected a stable CLI version such as 1.2.3'
+              exit 1
+            fi
+            args+=(--require-cli "$MINIMUM_CLI")
+          elif [[ "$RELEASE_TAG" =~ ^basilica-cli-v${stable}$ ]]; then
+            args+=(--require-cli "${RELEASE_TAG#basilica-cli-v}")
+          elif [[ -n "$RELEASE_TAG" && ! "$RELEASE_TAG" =~ ^basilica-sdk-python-v${stable}$ ]]; then
+            echo 'Skipping non-stable tag.'
+            exit 0
+          fi
+
+          # Only the pinned checker sends the read-only job token to
+          # api.github.com. Script and archive downloads are anonymous.
+          checker="$RUNNER_TEMP/reconcile.py"
+          curl --fail --silent --show-error --retry 4 --retry-all-errors \
+            --max-time 30 --output "$checker" \
+            "https://raw.githubusercontent.com/templar-labs/homebrew-tap/$TAP_COMMIT/scripts/reconcile.py"
+          printf '%s  %s\n' "$CHECKER_SHA256" "$checker" | sha256sum --check -
+          timeout 35m python3 -I "$checker" "${args[@]}"
+      - name: Report recovery steps
+        if: failure()
+        run: |
+          echo '::error::Check the CLI assets, checker and https://github.com/templar-labs/homebrew-tap/actions/workflows/reconcile.yml'
+          echo 'If an update is needed, a tap maintainer can request it from their terminal with'
+          echo 'gh api repos/templar-labs/homebrew-tap/dispatches -f event_type=reconcile'
+          echo 'Wait for reconciliation, then run Verify Homebrew on main. Do not republish the CLI or SDK.'

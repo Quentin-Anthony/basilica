@@ -6,6 +6,7 @@ Demonstrates how to start and stop GPU rentals from secure cloud providers.
 This script is interactive - it waits for the rental to be ready and lets you terminate it.
 """
 
+import os
 import sys
 import time
 from pathlib import Path
@@ -26,44 +27,63 @@ def main():
     # Create a token using: tplr tokens create
     client = TemplarClient()
 
-    # Step 1: Ensure SSH key is registered
-    print("\n[Step 1] Checking SSH key registration...")
-    ssh_key = client.get_ssh_key()
-    if ssh_key is None:
-        print("No SSH key registered. Registering from ~/.ssh/id_ed25519.pub...")
-        ssh_key = client.register_ssh_key("my-key")
-        print(f"Registered SSH key: {ssh_key.name} (ID: {ssh_key.id})")
+    # Replays must use the original IDs even if the catalog or SSH key changed.
+    start_key = os.environ.get("START_KEY")
+    if start_key is not None:
+        offer_id = os.environ["OFFER_ID"]
+        ssh_id = os.environ["SSH_ID"]
+        if not offer_id.startswith("sc1-"):
+            sys.exit("START_KEY requires a saved sc1- offering ID")
+        ssh_key = None
     else:
-        print(f"Using existing SSH key: {ssh_key.name} (ID: {ssh_key.id})")
+        # Step 1: Ensure SSH key is registered
+        print("\n[Step 1] Checking SSH key registration...")
+        ssh_key = client.get_ssh_key()
+        if ssh_key is None:
+            print("No SSH key registered. Registering from ~/.ssh/id_ed25519.pub...")
+            ssh_key = client.register_ssh_key("my-key")
+            print(f"Registered SSH key: {ssh_key.name} (ID: {ssh_key.id})")
+        else:
+            print(f"Using existing SSH key: {ssh_key.name} (ID: {ssh_key.id})")
 
-    # Step 2: List available GPU offerings
-    print("\n[Step 2] Fetching available GPU offerings...")
-    offerings = client.list_secure_cloud_gpus()
+        # Step 2: List available GPU offerings
+        print("\n[Step 2] Fetching available GPU offerings...")
+        offerings = client.list_secure_cloud_gpus()
 
-    if not offerings:
-        print("No GPU offerings available at this time.")
-        return
+        if not offerings:
+            print("No GPU offerings available at this time.")
+            return
 
-    # Sort by hourly rate to find cheapest option
-    offerings_sorted = sorted(offerings, key=lambda o: float(o.hourly_rate))
+        # Sort by hourly rate to find cheapest option
+        offerings_sorted = sorted(offerings, key=lambda o: float(o.hourly_rate))
 
-    print(f"\nFound {len(offerings)} GPU offerings:")
-    for i, o in enumerate(offerings_sorted[:5]):  # Show top 5 cheapest
-        print(
-            f"  [{i}] {o.id}: {o.gpu_count}x {o.gpu_type}, {o.vcpu_count} vCPUs, "
-            f"{o.system_memory_gb}GB RAM, {o.storage_gb}GB storage @ ${o.hourly_rate}/hr ({o.region})"
-        )
+        print(f"\nFound {len(offerings)} GPU offerings:")
+        for i, o in enumerate(offerings_sorted[:5]):  # Show top 5 cheapest
+            print(
+                f"  [{i}] {o.id}: {o.gpu_count}x {o.gpu_type}, {o.vcpu_count} vCPUs, "
+                f"{o.system_memory_gb}GB RAM, {o.storage_gb}GB storage @ ${o.hourly_rate}/hr ({o.region})"
+            )
 
-    # Step 3: Start a rental with the cheapest available offering
-    offering = offerings_sorted[0]
-    print(f"\n[Step 3] Starting GPU rental with offering: {offering.id}")
-    print(f"  - GPU: {offering.gpu_count}x {offering.gpu_type}")
-    print(f"  - vCPUs: {offering.vcpu_count}")
-    print(f"  - RAM: {offering.system_memory_gb}GB")
-    print(f"  - Storage: {offering.storage_gb}GB")
-    print(f"  - Hourly rate: ${offering.hourly_rate}")
+        # Step 3: Start a rental with the cheapest available offering
+        offering = offerings_sorted[0]
+        print(f"\n[Step 3] Starting GPU rental with offering: {offering.id}")
+        print(f"  - GPU: {offering.gpu_count}x {offering.gpu_type}")
+        print(f"  - vCPUs: {offering.vcpu_count}")
+        print(f"  - RAM: {offering.system_memory_gb}GB")
+        print(f"  - Storage: {offering.storage_gb}GB")
+        print(f"  - Hourly rate: ${offering.hourly_rate}")
 
-    rental = client.start_secure_cloud_rental(offering_id=offering.id, name="example-gpu")
+        offer_id = offering.id
+        ssh_id = ssh_key.id
+        if offer_id.startswith("sc1-"):
+            sys.exit("Save OFFER_ID and SSH_ID from above and a unique private START_KEY before starting. Reuse all three on retry.")
+
+    rental = client.start_secure_cloud_rental(
+        offering_id=offer_id,
+        ssh_public_key_id=ssh_id,
+        name="example-gpu",
+        idempotency_key=start_key,
+    )
 
     print("\nRental request submitted!")
     print(f"  Name: {rental.name}")

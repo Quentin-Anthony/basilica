@@ -126,6 +126,11 @@ fn map_create_error(err: ApiError) -> CliError {
             MIN_USD,
             MAX_USD
         )),
+        // The server's own text for the customer, for example the new-account
+        // card limit with what is left and when it ends.
+        ApiError::Authorization { message } if !message.is_empty() => {
+            CliError::Internal(eyre!("{message}"))
+        }
         ApiError::ServiceUnavailable => CliError::Internal(eyre!(
             "Card funding is not available right now. Try again in a few minutes."
         )),
@@ -347,6 +352,15 @@ mod tests {
             last_payment_failure: reason.map(String::from),
             last_payment_failed_at: None,
         }
+    }
+
+    #[test]
+    fn a_refusal_is_shown_in_the_servers_own_words() {
+        let message = "You can still buy up to $50 now.";
+        let err = map_create_error(ApiError::Authorization {
+            message: message.into(),
+        });
+        assert_eq!(err.to_string(), message);
     }
 
     #[test]

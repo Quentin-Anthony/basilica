@@ -2363,6 +2363,8 @@ class TemplarClient:
         offering_id: str,
         ssh_public_key_id: Optional[str] = None,
         name: Optional[str] = None,
+        *,
+        idempotency_key: Optional[str] = None,
     ) -> SecureCloudRentalResponse:
         """
         Start a secure cloud GPU rental from a datacenter provider.
@@ -2372,15 +2374,24 @@ class TemplarClient:
             ssh_public_key_id: SSH key ID (auto-detected if not provided)
             name: Rental name (lowercase letters, digits, dash, underscore; max 64 chars).
                   Auto-generated if not provided.
+            idempotency_key: Required for sc1- IDs. Save before sending and reuse
+                with the same offering, SSH key ID and name after a lost response.
 
         Returns:
             SecureCloudRentalResponse with rental details and SSH command
 
         Example:
             >>> offerings = client.list_secure_cloud_gpus()
-            >>> rental = client.start_secure_cloud_rental(offerings[0].id, name="my-gpu")
+            >>> rental = client.start_secure_cloud_rental(
+            ...     offerings[0].id, name="my-gpu", idempotency_key=saved_key
+            ... )
             >>> print(f"Name: {rental.name}, SSH: {rental.ssh_command}")
         """
+        if offering_id.startswith("sc1-") and idempotency_key is None:
+            raise ValidationError("This offering requires idempotency_key")
+        if idempotency_key is not None:
+            self._validate_rental_start_key(idempotency_key)
+
         # Auto-detect SSH key ID if not provided
         if ssh_public_key_id is None:
             key = self.get_ssh_key()
@@ -2396,7 +2407,27 @@ class TemplarClient:
             name=name,
         )
 
-        return self._client.start_secure_cloud_rental(request)
+        if idempotency_key is None:
+            return self._client.start_secure_cloud_rental(request)
+        return self._client.start_secure_cloud_rental(request, idempotency_key=idempotency_key)
+
+    @staticmethod
+    def _validate_rental_start_key(key: str) -> None:
+        if not isinstance(key, str) or not 1 <= len(key) <= 128 or not all(
+            "!" <= char <= "~" for char in key
+        ):
+            raise ValidationError("Use 1–128 visible ASCII characters without spaces for idempotency_key")
+
+    def cancel_secure_cloud_rental_start(
+        self, idempotency_key: str
+    ) -> Literal["pending", "settled"]:
+        """Cancel a keyed GPU start, including after a lost start response.
+
+        Repeat with the same key while pending. A 404 can race start and
+        raises an exception. Only settled confirms completion.
+        """
+        self._validate_rental_start_key(idempotency_key)
+        return self._client.cancel_secure_cloud_rental_start(idempotency_key)
 
     def stop_secure_cloud_rental(self, rental_id_or_name: str) -> StopSecureCloudRentalResponse:
         """

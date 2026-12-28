@@ -31,5 +31,5 @@ when the `TPLR_*` one is unset.
 
 Uninstalling `basilica-sdk` does not remove `tplr-sdk`, so the code stays installed.
 
-- Website: https://tplr.ai
-- Documentation: https://docs.tplr.ai
+- [Templar](https://www.tplr.ai/)
+- [Python SDK documentation](https://docs.tplr.ai/sdk)

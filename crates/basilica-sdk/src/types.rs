@@ -423,6 +423,15 @@ pub struct SshKeyResponse {
 // Secure Cloud Rental Types
 // ============================================================================
 
+/// Result of cancelling a keyed rental start, including after a lost start response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelRentalStart {
+    /// Cancellation is recorded. Repeat with the same key until settled.
+    Pending,
+    /// No further cleanup or billing settlement is outstanding.
+    Settled,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct StartSecureCloudRentalRequest {

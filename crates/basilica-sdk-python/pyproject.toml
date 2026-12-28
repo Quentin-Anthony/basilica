@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "tplr-sdk"
 version = "0.38.1"
-description = "Templar Python SDK: deploy containers, rent GPUs and run distributed training on Templar (import tplr)"
+description = "Templar Python SDK for GPU rentals, container deployments, model inference and distributed training (import tplr)"
 readme = "README.md"
 license = { text = "MIT OR Apache-2.0" }
 authors = [{ name = "Templar", email = "info@tplr.ai" }]
@@ -19,8 +19,8 @@ keywords = [
   "deployment",
   "compute",
   "kubernetes",
-  "ml",
-  "ai",
+  "gpu-rental",
+  "model-inference",
   "machine-learning",
   "deep-learning",
   "distributed-training",
@@ -31,7 +31,8 @@ classifiers = [
   "Intended Audience :: Science/Research",
   "License :: OSI Approved :: MIT License",
   "License :: OSI Approved :: Apache Software License",
-  "Operating System :: OS Independent",
+  "Operating System :: MacOS :: MacOS X",
+  "Operating System :: POSIX :: Linux",
   "Programming Language :: Rust",
   "Programming Language :: Python :: Implementation :: CPython",
   "Programming Language :: Python :: 3",
@@ -69,8 +70,11 @@ publisher = [
 ]
 
 [project.urls]
-Homepage = "https://tplr.ai"
-Documentation = "https://docs.tplr.ai"
+Homepage = "https://www.tplr.ai/"
+Documentation = "https://docs.tplr.ai/sdk"
+Examples = "https://docs.tplr.ai/sdk/examples"
+"Agent guide" = "https://docs.tplr.ai/introduction/agents"
+"OpenAPI specification" = "https://www.tplr.ai/openapi.json"
 Repository = "https://github.com/templar-labs/basilica"
 Issues = "https://github.com/templar-labs/basilica/issues"
 Changelog = "https://github.com/templar-labs/basilica/blob/main/crates/basilica-sdk-python/CHANGELOG.md"

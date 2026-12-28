@@ -1,24 +1,47 @@
 # Templar Python SDK (`tplr-sdk`)
 
-The official Python SDK for deploying containerized applications, renting GPUs and running distributed training on [Templar](https://tplr.ai).
+Use the official [Templar](https://www.tplr.ai/) Python SDK to check GPU offers,
+manage rentals, deploy containers for inference and run distributed training.
+Compute and training are in early access. Inference is in preview.
+Check [current availability](https://www.tplr.ai/llms.txt) before planning a workload.
+
+[Python SDK guide](https://docs.tplr.ai/sdk) · [Examples](https://docs.tplr.ai/sdk/examples) · [Agent guide](https://docs.tplr.ai/introduction/agents) · [Markdown documentation index](https://docs.tplr.ai/llms.txt)
 
 [![PyPI](https://img.shields.io/pypi/v/tplr-sdk)](https://pypi.org/project/tplr-sdk/)
 [![Python](https://img.shields.io/pypi/pyversions/tplr-sdk)](https://pypi.org/project/tplr-sdk/)
 [![License](https://img.shields.io/pypi/l/tplr-sdk)](https://github.com/templar-labs/basilica/blob/main/LICENSE)
 
-## Installation
+## Install and verify
+
+Use Python 3.10 or newer. PyPI provides wheels for Linux and macOS on x86-64
+and ARM64. Windows is unsupported. Install `tplr-sdk` and import it as `tplr`.
 
 ```bash
-pip install tplr-sdk
+python -m pip install tplr-sdk
+python -c "import tplr; print(tplr.__version__)"
 ```
+
+## Make a read-only request
+
+The SDK requires credentials to send requests, including this health check.
+For local use, sign in with `tplr login` using the separately installed
+[Templar CLI](https://docs.tplr.ai/introduction/installation).
+For automation, have your secret manager supply `TPLR_API_TOKEN`.
+The SDK checks that variable before falling back to the CLI session.
+See [authentication](https://docs.tplr.ai/introduction/authentication) for setup.
+
+This request checks API health without creating a resource. It does not
+confirm account permissions or GPU availability.
 
 ```python
-import tplr
+from tplr import TemplarClient
+
+client = TemplarClient()
+health = client.health_check()
+print(health.status, health.version)
 ```
 
-**Requirements:** Python 3.10+
-
-### Renamed from `basilica-sdk` (0.38.0)
+## Renamed from `basilica-sdk` (0.38.0)
 
 The SDK used to be published as `basilica-sdk` and imported as `basilica`.
 From 0.38.0 it is `tplr-sdk`, imported as `tplr`, and the remaining Basilica
@@ -60,22 +83,13 @@ either `pip install -U basilica-sdk` or
 `basilica-sdk` (0.36 or older) is still installed next to `tplr-sdk`,
 `import basilica` keeps loading that old copy.
 
-## Quick Start
+## Deployment examples
 
-### 1. Get an API Token
+These examples create public endpoints and can incur charges. Run them only
+with approval to deploy. Both examples request a ten-minute lifetime.
+Call `deployment.delete()` to remove the endpoint sooner.
 
-```bash
-# Install the Templar CLI (`tplr`)
-curl -sSL https://tplr.ai/install.sh | bash
-
-# Create an API token
-tplr tokens create
-
-# Set the environment variable
-export TPLR_API_TOKEN="basilica_..."
-```
-
-### 2. Deploy Your First App
+### Deploy an HTTP server
 
 ```python
 from tplr import TemplarClient
@@ -103,7 +117,7 @@ HTTPServer(('', 8000), Handler).serve_forever()
 print(f"Live at: {deployment.url}")
 ```
 
-### 3. Deploy a FastAPI Application
+### Deploy a FastAPI application
 
 ```python
 from tplr import TemplarClient
@@ -924,13 +938,30 @@ gpus = client.list_secure_cloud_gpus(
 for g in gpus:
     print(f"{g.gpu_type} x{g.gpu_count}  {g.interconnect}  {g.region}  ${g.hourly_rate}/hr")
 
-# Start a secure cloud GPU rental
-rental = client.start_secure_cloud_rental(offering_id=gpus[0].id)
+# Load your saved purchase parameters. Keep the original values on retry.
+import os
+offer_id = os.environ["OFFER_ID"]
+rental = client.start_secure_cloud_rental(
+    offering_id=offer_id,
+    ssh_public_key_id=os.environ["SSH_ID"],
+    name=os.environ["RENTAL_NAME"],
+    idempotency_key=os.environ["START_KEY"] if offer_id.startswith("sc1-") else None,
+)
 print(f"SSH: {rental.ssh_command}")
 
 # Stop rental
 client.stop_secure_cloud_rental(rental.rental_id)
 ```
+
+GPU IDs beginning with `sc1-` require a caller-supplied `idempotency_key`.
+Save a private, unique key (1–128 visible ASCII characters without spaces)
+before starting. A new key can create another billable rental. If you lose the
+response, reuse the exact same account, key, offering ID, SSH key ID and name.
+To cancel, even without a rental ID, call
+`client.cancel_secure_cloud_rental_start(os.environ["START_KEY"])`. Repeat
+with backoff while the status is `"pending"` until you receive `"settled"`.
+An unknown key raises an exception and can race the initial start. Verify
+your account and key before retrying that same cancellation.
 
 ### Buy Credits
 
@@ -982,7 +1013,7 @@ client.stop_rental(rental.rental_id)
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `TPLR_API_TOKEN` | API authentication token | Required |
+| `TPLR_API_TOKEN` | API authentication token | CLI session when available |
 | `TPLR_API_URL` | API endpoint URL | `https://api.basilica.ai` |
 
 The pre-rename `BASILICA_API_TOKEN` and `BASILICA_API_URL` are still read when the `TPLR_*` variable is unset.
@@ -1051,7 +1082,7 @@ The SDK is built with:
 - **Async runtime**: Tokio-based async operations exposed as sync Python calls
 - **Type safety**: Full type hints with IDE support
 
-For detailed architecture documentation, see [PYTHON-SDK-ARCHITECTURE.md](https://github.com/templar-labs/basilica/blob/main/docs/architecture/PYTHON-SDK-ARCHITECTURE.md).
+For the public HTTP operations and their request and response schemas, see the [OpenAPI specification](https://www.tplr.ai/openapi.json).
 
 ## License
 
@@ -1059,8 +1090,8 @@ MIT OR Apache-2.0
 
 ## Links
 
-- [Website](https://tplr.ai)
-- [Documentation](https://docs.tplr.ai)
+- [Website](https://www.tplr.ai/)
+- [Python SDK documentation](https://docs.tplr.ai/sdk)
 - [PyPI Package](https://pypi.org/project/tplr-sdk/)
 - [GitHub Repository](https://github.com/templar-labs/basilica)
 - [Issue Tracker](https://github.com/templar-labs/basilica/issues)

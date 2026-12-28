@@ -113,7 +113,14 @@ pub enum Commands {
         compute: Option<ComputeCategoryArg>,
 
         #[command(flatten)]
-        options: UpOptions,
+        options: Box<UpOptions>,
+    },
+
+    /// Cancel a keyed GPU start, even if the rental ID was never received
+    CancelStart {
+        /// Original private start key. Repeat until settled.
+        #[arg(long)]
+        idempotency_key: RentalStartKey,
     },
 
     /// List active rentals and their status
@@ -867,6 +874,7 @@ impl Commands {
             // GPU rental commands require authentication
             Commands::Ls { .. }
             | Commands::Up { .. }
+            | Commands::CancelStart { .. }
             | Commands::Ps { .. }
             | Commands::Status { .. }
             | Commands::Logs { .. }
@@ -944,6 +952,22 @@ pub struct ListFilters {
     pub exclude_spot: bool,
 }
 
+/// Keep caller keys out of diagnostic output that formats parsed commands.
+#[derive(Clone)]
+pub struct RentalStartKey(pub(crate) String);
+
+impl From<String> for RentalStartKey {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl std::fmt::Debug for RentalStartKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
 /// Options for provisioning instances
 #[derive(clap::Args, Debug, Clone)]
 pub struct UpOptions {
@@ -970,6 +994,14 @@ pub struct UpOptions {
         ]
     )]
     pub offering_id: Option<String>,
+
+    /// Private sc1- start key. Reuse the original key and identical parameters on retry.
+    #[arg(long, requires_all = ["offering_id", "name"], conflicts_with = "ssh_key")]
+    pub idempotency_key: Option<RentalStartKey>,
+
+    /// Registered SSH key ID to pin on a keyed start or replay
+    #[arg(long, requires = "idempotency_key", conflicts_with = "ssh_key")]
+    pub ssh_public_key_id: Option<String>,
 
     /// Exact GPU count required
     #[arg(long)]
