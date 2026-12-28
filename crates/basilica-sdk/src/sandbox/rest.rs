@@ -17,7 +17,7 @@ use crate::client::{api_error_from_status, TemplarClient};
 use crate::error::{ApiError, Result, SandboxErrorCode};
 
 /// Largest `Idempotency-Key` the client sends.
-const MAX_IDEMPOTENCY_KEY_LEN: usize = 255;
+const MAX_IDEMPOTENCY_KEY_LEN: usize = 128;
 
 /// Map a non-success sandbox response: the sandbox error envelope when the
 /// body is one, otherwise the API's generic mapping (auth middleware errors,
@@ -107,7 +107,8 @@ impl TemplarClient {
     }
 
     /// `POST /v1/sandboxes`. With `idempotency_key`, retrying the same body
-    /// within 24 h returns the same sandbox instead of creating another.
+    /// within 24 h replays only while the sandbox exists. After removal
+    /// the same key can create a new sandbox with the same ID.
     ///
     /// Creating a metered sandbox is chargeable.
     pub async fn create_sandbox(
@@ -116,7 +117,8 @@ impl TemplarClient {
         idempotency_key: Option<&str>,
     ) -> Result<CreatedSandbox> {
         let mut builder = self
-            .http_client
+            .sandbox_http()
+            .await?
             .post(self.sandbox_url("/v1/sandboxes"))
             .json(request);
         if let Some(key) = idempotency_key {
@@ -131,7 +133,8 @@ impl TemplarClient {
     pub async fn get_sandbox(&self, id: &str) -> Result<SandboxResponse> {
         check_id(id)?;
         let builder = self
-            .http_client
+            .sandbox_http()
+            .await?
             .get(self.sandbox_url(&format!("/v1/sandboxes/{id}")));
         self.sandbox_json(builder).await
     }
@@ -141,7 +144,10 @@ impl TemplarClient {
         &self,
         query: &ListSandboxesQuery,
     ) -> Result<ListSandboxesResponse> {
-        let builder = self.http_client.get(self.sandbox_url(&list_path(query)));
+        let builder = self
+            .sandbox_http()
+            .await?
+            .get(self.sandbox_url(&list_path(query)));
         self.sandbox_json(builder).await
     }
 
@@ -175,7 +181,8 @@ impl TemplarClient {
     pub async fn delete_sandbox(&self, id: &str) -> Result<()> {
         check_id(id)?;
         let builder = self
-            .http_client
+            .sandbox_http()
+            .await?
             .delete(self.sandbox_url(&format!("/v1/sandboxes/{id}")));
         self.sandbox_send(builder).await.map(drop)
     }
@@ -188,7 +195,7 @@ impl TemplarClient {
                 message: "job_id must not be empty".into(),
             });
         }
-        let builder = self.http_client.delete(self.sandbox_url(&format!(
+        let builder = self.sandbox_http().await?.delete(self.sandbox_url(&format!(
             "/v1/sandboxes?job_id={}",
             urlencoding::encode(job_id)
         )));
@@ -203,7 +210,8 @@ impl TemplarClient {
     ) -> Result<TokenGrant> {
         check_id(id)?;
         let builder = self
-            .http_client
+            .sandbox_http()
+            .await?
             .post(self.sandbox_url(&format!("/v1/sandboxes/{id}/token")))
             .json(request);
         let wire: TokenGrantWire = self.sandbox_json(builder).await?;
@@ -215,7 +223,8 @@ impl TemplarClient {
     pub async fn revoke_sandbox_tokens(&self, id: &str) -> Result<()> {
         check_id(id)?;
         let builder = self
-            .http_client
+            .sandbox_http()
+            .await?
             .post(self.sandbox_url(&format!("/v1/sandboxes/{id}/token/revoke")));
         self.sandbox_send(builder).await.map(drop)
     }
@@ -230,7 +239,8 @@ impl TemplarClient {
     ) -> Result<PresignResponse> {
         check_id(id)?;
         let builder = self
-            .http_client
+            .sandbox_http()
+            .await?
             .post(self.sandbox_url(&format!("/v1/sandboxes/{id}/presign")))
             .json(request);
         self.sandbox_json(builder).await
@@ -248,8 +258,18 @@ impl TemplarClient {
         poll_interval: Duration,
     ) -> Result<SandboxResponse> {
         let deadline = tokio::time::Instant::now() + timeout;
+        let mut identity = None;
         loop {
-            let sandbox = self.get_sandbox(id).await?;
+            let sandbox = tokio::time::timeout_at(deadline, self.get_sandbox(id))
+                .await
+                .map_err(|_| ApiError::Timeout)??;
+            let observed = (sandbox.job_id.clone(), sandbox.created_at);
+            if sandbox.id != id || identity.as_ref().is_some_and(|prior| prior != &observed) {
+                return Err(ApiError::Conflict {
+                    message: "sandbox replaced during startup".into(),
+                });
+            }
+            identity = Some(observed);
             match sandbox.phase {
                 SandboxPhase::Running => return Ok(sandbox),
                 SandboxPhase::Terminating | SandboxPhase::Failed | SandboxPhase::Succeeded => {
@@ -320,6 +340,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mutations_do_not_follow_redirects() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/sandboxes"))
+            .respond_with(ResponseTemplate::new(307).insert_header("Location", "/redirected"))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let c = client(&server).await;
+        assert!(c
+            .create_sandbox(&CreateSandboxRequest::default(), Some("job-1"))
+            .await
+            .is_err());
+        assert!(c.delete_sandboxes_by_job("job-1").await.is_err());
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
     async fn create_sends_body_and_idempotency_key_and_redacts_the_token() {
         let server = MockServer::start().await;
         let mut body = sandbox_json("pending");
@@ -358,6 +395,12 @@ mod tests {
         assert_eq!(created.sandbox.phase, SandboxPhase::Pending);
         assert_eq!(created.token.expose_secret(), "tok.en.value");
         assert!(!format!("{created:?}").contains("tok.en.value"));
+    }
+
+    #[test]
+    fn idempotency_key_matches_the_gateway_limit() {
+        assert!(check_idempotency_key(&"x".repeat(128)).is_ok());
+        assert!(check_idempotency_key(&"x".repeat(129)).is_err());
     }
 
     #[tokio::test]
@@ -598,6 +641,45 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(presigned.method, "PUT");
+    }
+
+    #[tokio::test]
+    async fn polling_rejects_a_changed_incarnation() {
+        let server = MockServer::start().await;
+        let mut replacement = sandbox_json("running");
+        replacement["created_at"] = json!("2026-11-06T10:00:01Z");
+        for response in [sandbox_json("pending"), replacement] {
+            Mock::given(method("GET"))
+                .and(path(format!("/v1/sandboxes/{ID}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(response))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+        }
+        let c = client(&server).await;
+        let result = c
+            .wait_for_sandbox_running(ID, Duration::from_secs(5), Duration::from_millis(10))
+            .await;
+        assert!(matches!(result, Err(ApiError::Conflict { .. })));
+    }
+
+    #[tokio::test]
+    async fn startup_deadline_includes_the_http_request() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/sandboxes/{ID}")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(sandbox_json("running"))
+                    .set_delay(Duration::from_millis(300)),
+            )
+            .mount(&server)
+            .await;
+        let c = client(&server).await;
+        let result = c
+            .wait_for_sandbox_running(ID, Duration::from_millis(50), Duration::from_millis(10))
+            .await;
+        assert!(matches!(result, Err(ApiError::Timeout)));
     }
 
     #[tokio::test]

@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.38.2] - 2026-12-29
+
+### Added
+
+- `start_secure_cloud_rental` takes an optional `idempotency_key`, and
+  `cancel_secure_cloud_rental_start` cancels a start by that key.
+
+### Changed
+
+- **Sandbox idempotency keys are at most 128 characters**, down from 255.
+- `start_secure_cloud_rental` refuses an `sc1-` offering without `idempotency_key`.
+- When `create(wait=True)` on a sandbox fails, the exception carries `job_id` and
+  `created_at` next to `sandbox_id`; it also fails if the sandbox was replaced while
+  it started.
+- Sandbox requests no longer follow redirects or retry on their own.
+- The card purchase text names the $5 minimum.
+
 ## [0.38.1] - 2026-12-27
 
 ### Fixed

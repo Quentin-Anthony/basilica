@@ -77,7 +77,7 @@ Buy credits with a card; the user pays at `checkout_url`. These methods need
 tplr-sdk 0.37.0 or newer; before that, use `tplr --json fund --usd <amount>`:
 
 ```python
-purchase = client.create_card_purchase(25)  # US dollars, $10 to $5,000
+purchase = client.create_card_purchase(25)  # US dollars, $5 to $5,000
 print(purchase["checkout_url"])
 print(client.get_card_purchase(purchase["id"])["status"])  # pending, completed, expired
 ```

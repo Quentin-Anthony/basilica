@@ -129,12 +129,12 @@ def test_out_of_range_amount_surfaces_the_servers_reason(api):
     client, _, responses = api
     error = {
         "code": "BASILICA_API_BAD_REQUEST",
-        "message": "Bad request: amount_cents must be between 1000 and 500000",
+        "message": "Bad request: amount_cents must be between 500 and 500000",
         "timestamp": "2026-12-20T08:00:00Z",
         "retryable": False,
     }
     responses.append((400, {"error": error}))
-    with pytest.raises(ValueError, match="between 1000 and 500000"):
+    with pytest.raises(ValueError, match="between 500 and 500000"):
         client.create_card_purchase(5)
 
 

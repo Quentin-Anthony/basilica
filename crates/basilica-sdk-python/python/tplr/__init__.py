@@ -2171,7 +2171,7 @@ class TemplarClient:
         its `checkout_url` before you create another.
 
         Args:
-            amount_usd: Whole US dollars ($10-$5000 per purchase).
+            amount_usd: Whole US dollars ($5-$5000 per purchase).
             idempotency_key: Your own key, unique to each purchase. A new one
                 is generated when omitted.
 

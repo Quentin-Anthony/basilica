@@ -7,10 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.38.2] - 2026-12-29
+
+In version lockstep with tplr-sdk 0.38.2.
+
+### Added
+
+- **`tplr cancel-start --idempotency-key <KEY>` and keyed starts for `sc1-` offerings.**
+  `tplr up --offering-id <ID> --name <NAME> --idempotency-key <KEY>` can be repeated
+  safely with the same key, and `cancel-start` cancels that start even if the rental
+  ID never arrived. `--ssh-public-key-id` pins the SSH key. An interactive start of
+  such an offering prints a new key to save first; a script must pass its own. Other
+  offerings are unchanged.
+
 ### Changed
 
+- **Sandbox idempotency keys are at most 128 characters**, down from 255.
+- **`tplr fund` offers card purchases from $5.** The prompt refused less than $10.
 - `tplr fund` shows the server's own explanation when a card purchase is refused,
   without an "Authorization error" prefix.
+- `tplr sandbox` reports the job ID and creation time when a sandbox does not start,
+  also after Ctrl-C, and stops if the sandbox was replaced while it started.
 
 ## [0.38.1] - 2026-12-27
 

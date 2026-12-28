@@ -100,7 +100,7 @@ If the user says "top up", "fund" or "add credits", the operational flow is:
 
 Important details:
 
-- card purchases are whole US dollars from $10 to $5,000
+- card purchases are whole US dollars from $5 to $5,000
 - without `--json`, `tplr fund --usd <amount>` opens the browser and waits for the payment
 
 Crypto deposits are no longer accepted. If the user asks what address to send crypto to, tell

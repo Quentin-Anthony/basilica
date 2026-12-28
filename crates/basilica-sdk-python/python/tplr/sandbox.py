@@ -1,19 +1,7 @@
 """Sandboxes (beta): short-lived, isolated containers for agents and RL rollouts.
 
-Async-first:
-
-    >>> import asyncio
-    >>> from tplr import TemplarClient
-    >>> async def main():
-    ...     client = TemplarClient()             # TPLR_API_TOKEN / CLI login
-    ...     sb = await client.sandboxes.create(ttl_seconds=900, wait=True)
-    ...     async with await client.sandboxes.connect(sb.id) as session:
-    ...         result = await session.run(["python", "-c", "print(6 * 7)"])
-    ...         print(result.stdout_text, result.exit_code)
-    ...         await session.write_file("/workspace/in.txt", b"hello")
-    ...     await client.sandboxes.delete(sb.id)
-    >>> asyncio.run(main())
-
+See ``examples/37_sandbox_exec.py`` and ``examples/sandbox_scenario.py`` for
+an async example with persisted job ownership, cancellation and cleanup.
 Blocking code uses ``client.sandboxes.sync`` with the same methods.
 
 Two planes, one contract (protocol ``tplr.sandbox.v1``, originally
@@ -53,9 +41,9 @@ connection closes at expiry and the exec raises
 :class:`SandboxDisconnected`, which is an infrastructure failure to retry,
 not a result.
 
-Sandboxes are billed until deleted or until their TTL ends. Delete them
-when done. If ``create(wait=True)`` fails after the sandbox was created, the
-exception's ``sandbox_id`` names it so you can delete it.
+Metering starts at Running. Delete the job when done and verify absence
+with ``list(job_id=job)``. After a lost reply, check for late arrivals.
+Use a fresh job ID for each attempt.
 """
 
 from __future__ import annotations
@@ -492,15 +480,23 @@ def _exec_op(
     return json.dumps(op)
 
 
-def _mark_not_started(err: TemplarError, sandbox_id: str) -> None:
-    """Name the created sandbox in a failed ``create(wait=True)``: it still
-    exists, and is billed, until it expires or is deleted."""
-    err.sandbox_id = sandbox_id  # type: ignore[attr-defined]
-    err.message = (
-        f"sandbox {sandbox_id} was created but did not start ({err.message}); it is billed "
-        f"until it expires or you delete it: client.sandboxes.delete({sandbox_id!r})"
-    )
-    err.args = (err.message,)
+def _mark_not_started(err: BaseException, sandbox: Sandbox) -> None:
+    """Keep recovery metadata without deleting a caller-owned sandbox."""
+    err.sandbox_id = sandbox.id  # type: ignore[attr-defined]
+    err.job_id = sandbox.job_id  # type: ignore[attr-defined]
+    err.created_at = sandbox.created_at  # type: ignore[attr-defined]
+    if isinstance(err, TemplarError):
+        err.message = (
+            f"could not confirm startup of sandbox {sandbox.id} ({err.message}). "
+            "Verify job_id and created_at. Do not delete a replacement."
+        )
+        err.args = (err.message,)
+
+
+def _same_sandbox(created: Sandbox, ready: Sandbox) -> Sandbox:
+    if (created.id, created.job_id, created.created_at) != (ready.id, ready.job_id, ready.created_at):
+        raise SandboxError("sandbox replaced during startup")
+    return ready
 
 
 def _resolve_domain(domain: Optional[str]) -> str:
@@ -1011,11 +1007,11 @@ class Sandboxes:
         """Create a sandbox. Unset fields take the profile's defaults.
 
         ``idle_timeout_seconds=None`` disables idle teardown; leave it unset
-        for the default. ``network`` is ``none``, ``mirror`` or ``internet``
-        as your account allows. ``idempotency_key`` makes a retried create
-        return the same sandbox. With ``wait=True``, returns once running; if
-        it does not start, the exception raised has ``sandbox_id`` set (and
-        names it in its message) so you can delete the sandbox.
+        for the default. The restricted agent beta uses ``network="none"``.
+        The same ``idempotency_key`` and request body replay for 24 hours
+        only while the object exists. After deletion a new sandbox may
+        reuse the ID. A failed wait reports the original ``sandbox_id``,
+        ``job_id`` and ``created_at`` so you can verify ownership.
         """
         sandbox = await _arun(
             self._ops.create(
@@ -1034,9 +1030,10 @@ class Sandboxes:
         )
         if wait and not sandbox.is_running:
             try:
-                sandbox = await self.wait_running(sandbox.id, timeout=wait_timeout)
-            except TemplarError as err:
-                _mark_not_started(err, sandbox.id)
+                ready = await self.wait_running(sandbox.id, timeout=wait_timeout)
+                sandbox = _same_sandbox(sandbox, ready)
+            except BaseException as err:
+                _mark_not_started(err, sandbox)
                 raise
         return sandbox
 
@@ -1291,9 +1288,10 @@ class SyncSandboxes:
         )
         if wait and not sandbox.is_running:
             try:
-                sandbox = self.wait_running(sandbox.id, timeout=wait_timeout)
-            except TemplarError as err:
-                _mark_not_started(err, sandbox.id)
+                ready = self.wait_running(sandbox.id, timeout=wait_timeout)
+                sandbox = _same_sandbox(sandbox, ready)
+            except BaseException as err:
+                _mark_not_started(err, sandbox)
                 raise
         return sandbox
 

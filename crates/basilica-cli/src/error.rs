@@ -107,10 +107,15 @@ pub enum CliError {
     #[error("missing prerequisite: {field}")]
     MissingPrerequisite { field: String, hint: String },
 
-    /// A sandbox was created but did not start. It exists, and is billed,
-    /// until it expires or is deleted; `id` lets the caller delete it.
-    #[error("sandbox {id} was created but did not start: {message}")]
-    SandboxNotReady { id: String, message: String },
+    /// A sandbox was created but its startup could not be confirmed. It may run
+    /// until it expires or is deleted. Verify the original identity before cleanup.
+    #[error("could not confirm startup of sandbox {id}: {message}")]
+    SandboxNotReady {
+        id: String,
+        job_id: Option<String>,
+        created_at: chrono::DateTime<chrono::Utc>,
+        message: String,
+    },
 
     /// A child command's exit status should become the CLI process exit status.
     #[error("command exited with status {code}")]

@@ -253,7 +253,7 @@ pub enum Commands {
         #[command(subcommand)]
         action: Option<FundAction>,
 
-        /// Amount in USD ($10-$5000). Prompted for when omitted.
+        /// Amount in USD ($5-$5000). Prompted for when omitted.
         #[arg(long, value_name = "AMOUNT")]
         usd: Option<u32>,
     },
@@ -397,7 +397,7 @@ pub struct SandboxCreateArgs {
     #[arg(long)]
     pub job_id: Option<String>,
 
-    /// Make retries safe: the same key and body within 24 h return the same sandbox
+    /// Replay the same body within 24 h only while the sandbox exists
     #[arg(long, value_name = "KEY")]
     pub idempotency_key: Option<String>,
 

@@ -285,3 +285,44 @@ def test_wait_running_fails_on_a_terminal_phase(server):
     with pytest.raises(SandboxError):
         sandboxes.sync.wait_running(SB, timeout=10, poll_interval=0.01)
     assert len(rec.requests) == 2
+
+
+@pytest.mark.parametrize("status,code,exc", [
+    (403, "forbidden", AuthorizationError),
+    (503, "sandbox_cluster_unavailable", SandboxError),
+])
+def test_denied_or_unavailable_policy_does_not_retry_create(server, status, code, exc):
+    sandboxes, rec = server
+    rec.responses = [(status, envelope(code, "account gate"))]
+    with pytest.raises(exc):
+        sandboxes.sync.create(job_id="job-1", idempotency_key="job-1", wait=True)
+    assert [r["method"] for r in rec.requests] == ["POST"]
+
+
+def test_grant_withdrawal_still_allows_revoke_and_confirmed_cleanup(server):
+    sandboxes, rec = server
+    sb = sandbox(job_id="job-1")
+    rec.responses = [
+        (201, dict(sb, token=TOKEN, token_expires_at="2026-11-06T00:15:00Z")),
+        (403, envelope("forbidden", "grant withdrawn")),
+        (204, None),
+        (200, {"sandboxes": [sb]}),
+        (200, {"deleted": 1}),
+        (200, {"sandboxes": []}),
+    ]
+    sync = sandboxes.sync
+    created = sync.create(job_id="job-1", network="none", wait=True)
+    with pytest.raises(AuthorizationError):
+        sync.token(created.id)
+    sync.revoke_tokens(created.id)
+    assert [s.id for s in sync.list(job_id="job-1")] == [created.id]
+    assert sync.delete_by_job("job-1") == 1
+    assert sync.list(job_id="job-1") == []
+    assert [(r["method"], r["path"]) for r in rec.requests] == [
+        ("POST", "/v1/sandboxes"),
+        ("POST", f"/v1/sandboxes/{SB}/token"),
+        ("POST", f"/v1/sandboxes/{SB}/token/revoke"),
+        ("GET", "/v1/sandboxes?job_id=job-1"),
+        ("DELETE", "/v1/sandboxes?job_id=job-1"),
+        ("GET", "/v1/sandboxes?job_id=job-1"),
+    ]

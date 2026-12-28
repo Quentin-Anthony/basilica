@@ -969,7 +969,7 @@ Requires tplr-sdk 0.38.0 or newer. With an older version, use
 `tplr fund --usd <amount>` in the CLI.
 
 ```python
-purchase = client.create_card_purchase(25)  # US dollars, $10 to $5,000
+purchase = client.create_card_purchase(25)  # US dollars, $5 to $5,000
 print(purchase["checkout_url"])             # open this and pay
 
 # Credits are added shortly after the purchase is completed

@@ -85,6 +85,7 @@ use std::time::Duration;
 #[derive(Debug)]
 pub struct TemplarClient {
     pub(crate) http_client: reqwest::Client,
+    sandbox_http: tokio::sync::OnceCell<reqwest::Client>,
     timeout: Duration,
     pub(crate) base_url: String,
     token_manager: Arc<TokenManager>,
@@ -130,10 +131,26 @@ impl TemplarClient {
 
         Ok(Self {
             http_client,
+            sandbox_http: tokio::sync::OnceCell::new(),
             timeout,
             base_url: base_url.into(),
             token_manager,
         })
+    }
+
+    // Keep the sandbox connection pool lazy and independent. A redirect
+    // or an implicit retry must never replay a create or a cleanup request.
+    pub(crate) async fn sandbox_http(&self) -> Result<&reqwest::Client> {
+        self.sandbox_http
+            .get_or_try_init(|| async {
+                reqwest::Client::builder()
+                    .timeout(self.timeout)
+                    .redirect(reqwest::redirect::Policy::none())
+                    .retry(reqwest::retry::never())
+                    .build()
+                    .map_err(ApiError::HttpClient)
+            })
+            .await
     }
 
     // ===== Rentals =====

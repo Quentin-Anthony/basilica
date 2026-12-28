@@ -341,13 +341,28 @@ fn build_create_request(args: &SandboxCreateArgs) -> Result<CreateSandboxRequest
     })
 }
 
-/// A created sandbox that did not start keeps existing (and billing): the
-/// error carries its id so the caller can delete it.
-fn not_ready(id: &str, error: ApiError) -> CliError {
-    CliError::SandboxNotReady {
-        id: id.to_string(),
-        message: api_error(error).to_string(),
-    }
+/// A failed wait can leave a live sandbox. Preserve the original identity for recovery.
+fn checked_start(
+    original: &SandboxResponse,
+    result: std::result::Result<SandboxResponse, ApiError>,
+) -> Result<SandboxResponse> {
+    let message = match result {
+        Ok(ready)
+            if ready.id == original.id
+                && ready.job_id == original.job_id
+                && ready.created_at == original.created_at =>
+        {
+            return Ok(ready)
+        }
+        Ok(_) => "sandbox replaced during startup".to_string(),
+        Err(error) => api_error(error).to_string(),
+    };
+    Err(CliError::SandboxNotReady {
+        id: original.id.clone(),
+        job_id: original.job_id.clone(),
+        created_at: original.created_at,
+        message,
+    })
 }
 
 async fn create(client: &TemplarClient, args: SandboxCreateArgs, json: bool) -> Result<()> {
@@ -364,14 +379,17 @@ async fn create(client: &TemplarClient, args: SandboxCreateArgs, json: bool) -> 
         if !json {
             eprintln!("Waiting for {} to start...", sandbox.id);
         }
-        sandbox = client
-            .wait_for_sandbox_running(
+        let result = tokio::select! {
+            response = client.wait_for_sandbox_running(
                 &sandbox.id,
                 Duration::from_secs(args.wait_timeout),
                 Duration::from_secs(1),
-            )
-            .await
-            .map_err(|e| not_ready(&sandbox.id, e))?;
+            ) => response,
+            _ = tokio::signal::ctrl_c() => Err(ApiError::Internal {
+                message: "startup wait interrupted".into(),
+            }),
+        };
+        sandbox = checked_start(&sandbox, result)?;
     }
     if json {
         return print_json(&sandbox);
@@ -383,7 +401,7 @@ async fn create(client: &TemplarClient, args: SandboxCreateArgs, json: bool) -> 
         phase_str(sandbox.phase)
     );
     println!(
-        "It is billed until deleted or until it expires at {}.",
+        "Metering starts at Running. Delete when finished. Estimated expiry: {}.",
         sandbox.expires_at.to_rfc3339()
     );
     println!();
@@ -508,10 +526,10 @@ async fn connect(
         SandboxPhase::Pending | SandboxPhase::Starting | SandboxPhase::Unknown
     ) {
         eprintln!("Waiting for {id} to start...");
-        sandbox = client
+        let result = client
             .wait_for_sandbox_running(id, START_WAIT, Duration::from_secs(1))
-            .await
-            .map_err(api_error)?;
+            .await;
+        sandbox = checked_start(&sandbox, result)?;
     } else if sandbox.phase != SandboxPhase::Running {
         return Err(internal(format!(
             "sandbox {id} is {} and cannot run commands",
@@ -1536,9 +1554,22 @@ mod tests {
 
     #[test]
     fn a_failed_wait_keeps_the_sandbox_id() {
-        let err = not_ready(ID, ApiError::Timeout);
+        let original: SandboxResponse = serde_json::from_value(serde_json::json!({
+            "id": ID, "profile": "agent", "phase": "pending", "image": "example",
+            "cpu": "1", "memory": "2Gi", "ephemeral_storage": "10Gi", "network": "none",
+            "ttl_seconds": 600, "host": format!("{ID}.example.com"), "job_id": "job-1",
+            "created_at": "2026-11-06T10:00:00Z", "expires_at": "2026-11-06T10:10:00Z"
+        }))
+        .unwrap();
+        let mut replacement = original.clone();
+        replacement.created_at += chrono::Duration::seconds(1);
+        assert!(checked_start(&original, Ok(replacement))
+            .unwrap_err()
+            .to_string()
+            .contains("replaced"));
+        let err = checked_start(&original, Err(ApiError::Timeout)).unwrap_err();
         assert!(
-            matches!(&err, CliError::SandboxNotReady { id, .. } if id == ID),
+            matches!(&err, CliError::SandboxNotReady { id, job_id, created_at, .. } if id == ID && job_id == &original.job_id && created_at == &original.created_at),
             "{err}"
         );
         assert!(err.to_string().contains(ID));

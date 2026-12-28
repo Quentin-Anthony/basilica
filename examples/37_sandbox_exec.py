@@ -1,56 +1,35 @@
 #!/usr/bin/env python3
-"""
-Sandbox exec (beta) - create a sandbox, run code in it, copy a file out,
-delete it.
+"""Run code in a billable agent sandbox and copy a file back.
 
-Sandboxes are billed while they exist; this script always deletes the one
-it creates.
-
-Usage:
-    export TPLR_API_TOKEN="your-token"        # needs sandboxes:read/write
-    export TPLR_SANDBOX_DOMAIN="<sandbox domain of your deployment>"
-    python3 37_sandbox_exec.py
+Install tplr-sdk and keep sandbox_scenario.py beside this file. Configure
+TPLR_API_TOKEN with sandboxes:read/write and the trusted TPLR_SANDBOX_DOMAIN.
 """
 
 import asyncio
 
+from sandbox_scenario import example_sandbox
 from tplr import TemplarClient
-
-PROGRAM = b"""
-import json, platform
-print(json.dumps({"python": platform.python_version(), "answer": 6 * 7}))
-"""
 
 
 async def main() -> None:
     client = TemplarClient()
-    sb = await client.sandboxes.create(ttl_seconds=600, cpu="1", memory="1Gi", wait=True)
-    print(f"sandbox {sb.id} is {sb.phase}")
-    try:
-        async with await client.sandboxes.connect(sb.id) as session:
-            await session.write_file("/workspace/main.py", PROGRAM)
+    async with (
+        example_sandbox(client, ttl_seconds=600) as sb,
+        await client.sandboxes.connect(sb.id) as session,
+    ):
+        await session.write_file("/workspace/main.py", b"print(6 * 7)\n")
+        result = await session.run(["python3", "/workspace/main.py"], timeout=60)
+        print("exit code:", result.exit_code)
+        print(result.stdout_text.strip())
 
-            # Run to completion and collect the output.
-            result = await session.run(["python3", "/workspace/main.py"], timeout=60)
-            print("exit code:", result.exit_code)
-            print("stdout:", result.stdout_text.strip())
-
-            # Stream a longer command as it runs.
-            stream = await session.exec(
-                shell="for i in 1 2 3; do echo tick $i; sleep 1; done", timeout=30
-            )
-            async for event in stream:
-                if event.kind == "stdout":
-                    print("streamed:", event.data.decode().strip())
-                elif event.kind == "exited":
-                    print("stream exited with", event.exited.exit_code)
-
-            # Leave a file behind and read it back.
-            await session.run(shell="uname -a > /workspace/uname.txt")
-            print("uname:", (await session.read_file("/workspace/uname.txt")).decode().strip())
-    finally:
-        await client.sandboxes.delete(sb.id)
-        print(f"deleted {sb.id}")
+        stream = await session.exec(
+            shell="for i in 1 2 3; do echo tick $i; sleep 1; done"
+        )
+        async for event in stream:
+            if event.kind == "stdout":
+                print(event.data.decode(), end="")
+        await session.run(shell="uname -a > /workspace/uname.txt", timeout=30)
+        print((await session.read_file("/workspace/uname.txt")).decode().strip())
 
 
 if __name__ == "__main__":

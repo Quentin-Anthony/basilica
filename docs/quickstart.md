@@ -34,7 +34,7 @@ tplr login --device-code
 
 ## 3. Fund your account (if needed)
 
-Buy credits with a card ($10 to $5,000 per purchase). The CLI opens a Stripe checkout page and waits for the payment:
+Buy credits with a card ($5 to $5,000 per purchase). The CLI opens a Stripe checkout page and waits for the payment:
 
 ```bash
 tplr fund --usd 25

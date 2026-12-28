@@ -1,49 +1,47 @@
 #!/bin/bash
-#
-# Templar Sandboxes (beta) - CLI Example
-#
-# Creates a sandbox, runs commands, copies files both ways, and deletes it.
-#
-# Prerequisites:
-#   - tplr CLI installed
-#   - TPLR_EXPERIMENTAL_SANDBOX=1 set when you ran `tplr login`
-#     (the login must carry the sandboxes:read/write scopes)
-#   - TPLR_SANDBOX_DOMAIN set, or [sandbox] domain in the CLI config
-#
-# Usage:
-#   ./39_sandbox_cli.sh
-#
-# Sandboxes are billed while they exist; the trap deletes this one on exit.
-
+# Configure TPLR_EXPERIMENTAL_SANDBOX=1 before tplr login. Keep
+# sandbox_scenario.py beside this file. This example creates one billable job.
 set -euo pipefail
 
 export TPLR_EXPERIMENTAL_SANDBOX=1
-: "${TPLR_SANDBOX_DOMAIN:?set TPLR_SANDBOX_DOMAIN to the sandbox domain of your deployment}"
+: "${TPLR_SANDBOX_DOMAIN:?set the trusted sandbox domain of your deployment}"
+helper="$(dirname "$0")/sandbox_scenario.py"
+test -r "$helper"
+work=$(mktemp -d "${TMPDIR:-/tmp}/tplr-job.XXXXXXXX")
+job="agent-$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+printf '%s\n' "$job" > "$work/job"
+touch "$work/created.json"
+echo "Recovery record: $work (job $job)" >&2
 
-ID=$(tplr --json sandbox create --ttl 600 --cpu 1 --memory 1Gi --wait | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
-trap 'tplr sandbox delete "$ID" --yes' EXIT
-echo "sandbox: $ID"
+cleanup() {
+    trap '' INT TERM
+    if python3 "$helper" "$work"; then
+        rm -f "$work/job" "$work/created.json" "$work/input.bin" "$work/output.bin"
+        rmdir "$work"
+    else
+        echo "Cleanup unconfirmed. Keep $work and check job $job." >&2
+        exit 1
+    fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-# argv form: no shell, arguments passed as-is
-tplr sandbox exec "$ID" -- python3 -c 'print(6 * 7)'
-
-# shell form, and the exit status passes through. Read $? into a variable
-# first: inside `if ! cmd; then`, $? is the status of the negation (0), not
-# the remote command's.
-tplr sandbox exec "$ID" --shell 'test -d /workspace && exit 3' || rc=$?
-if [ "${rc:-0}" -ne 0 ]; then
-  echo "remote command failed with status $rc"
-fi
-
-# stdin forwarding
+tplr --json sandbox create --wait --ttl 600 --cpu 1 --memory 2Gi --network none \
+    --job-id "$job" --idempotency-key "$job" > "$work/created.json"
+ID=$(python3 -c 'import json, sys
+s = json.load(sys.stdin)
+if s["job_id"] != sys.argv[1] or not s["id"] or not s["created_at"]:
+    sys.exit("unexpected sandbox identity")
+print(s["id"])' "$job" < "$work/created.json")
+# The create wait verified the original identity before returning.
+test "$(tplr sandbox exec "$ID" -- id -u)" = 1000
+rc=0
+tplr sandbox exec "$ID" --shell 'exit 3' || rc=$?
+test "$rc" = 3
 printf 'a\nb\nc\n' | tplr sandbox exec "$ID" --stdin -- wc -l
-
-# files in and out
-echo "hello from $(hostname)" > /tmp/basilica-sandbox-demo.txt
-tplr sandbox cp /tmp/basilica-sandbox-demo.txt "$ID:/workspace/"
-tplr sandbox exec "$ID" -- cat /workspace/basilica-sandbox-demo.txt
-tplr sandbox exec "$ID" --shell 'date > /workspace/date.txt'
-tplr sandbox cp "$ID:/workspace/date.txt" /tmp/basilica-sandbox-date.txt
-cat /tmp/basilica-sandbox-date.txt
-
+python3 -c 'import os,sys; sys.stdout.buffer.write(os.urandom(1024*1024))' > "$work/input.bin"
+tplr sandbox cp "$work/input.bin" "$ID:/workspace/input.bin"
+tplr sandbox cp "$ID:/workspace/input.bin" "$work/output.bin"
+cmp "$work/input.bin" "$work/output.bin"
 tplr sandbox status "$ID"

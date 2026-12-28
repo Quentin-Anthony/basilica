@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.38.2] - 2026-12-29
+
+### Added
+
+- `start_secure_cloud_rental_with_key` and `cancel_secure_cloud_rental_start`: start a
+  secure-cloud rental with a caller-held key, repeat the request safely, and cancel it
+  by that key.
+
+### Changed
+
+- **Sandbox idempotency keys are at most 128 characters**, down from 255.
+- `start_secure_cloud_rental` refuses an `sc1-` offering without a key.
+- `wait_for_sandbox_running` returns `Conflict` if the sandbox was replaced while it
+  started, and its deadline includes the time of the HTTP requests.
+- Sandbox requests no longer follow redirects or retry on their own.
+
 ## [0.38.1] - 2026-12-27
 
 ### Added

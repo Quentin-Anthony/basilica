@@ -35,11 +35,18 @@ fn render_json(err: &CliError, w: &mut dyn Write) -> std::io::Result<()> {
             "code": code,
             "message": message,
         }),
-        CliError::SandboxNotReady { id, message } => serde_json::json!({
+        CliError::SandboxNotReady {
+            id,
+            job_id,
+            created_at,
+            message,
+        } => serde_json::json!({
             "error": "sandbox_not_ready",
             "sandbox_id": id,
+            "job_id": job_id,
+            "created_at": created_at,
             "message": message,
-            "hint": sandbox_delete_hint(id),
+            "hint": sandbox_recovery_hint(id),
         }),
         other => serde_json::json!({
             "error": "cli_error",
@@ -63,20 +70,28 @@ fn render_human(err: &CliError, w: &mut dyn Write) -> std::io::Result<()> {
             writeln!(w, "error: missing prerequisite for '{}'", field)?;
             writeln!(w, "hint: {}", hint)
         }
-        CliError::SandboxNotReady { id, .. } => {
+        CliError::SandboxNotReady {
+            id,
+            job_id,
+            created_at,
+            ..
+        } => {
+            writeln!(
+                w,
+                "created at {} for job {}",
+                created_at.to_rfc3339(),
+                job_id.as_deref().unwrap_or("(none)")
+            )?;
             writeln!(w, "error: {}", err)?;
-            writeln!(w, "hint: {}", sandbox_delete_hint(id))
+            writeln!(w, "hint: {}", sandbox_recovery_hint(id))
         }
         CliError::Internal(report) => writeln!(w, "Error: {:?}", report),
         other => writeln!(w, "Error: {}", other),
     }
 }
 
-fn sandbox_delete_hint(id: &str) -> String {
-    format!(
-        "the sandbox is billed until it expires or you delete it: \
-         tplr sandbox delete {id} --yes"
-    )
+fn sandbox_recovery_hint(id: &str) -> String {
+    format!("check tplr sandbox status {id} against the original job and creation time. Leave any replacement untouched. Only delete a job you exclusively own.")
 }
 
 #[cfg(test)]
@@ -112,9 +127,11 @@ mod tests {
     }
 
     #[test]
-    fn sandbox_not_ready_names_the_sandbox_and_how_to_delete_it() {
+    fn sandbox_not_ready_only_suggests_read_only_recovery() {
         let err = CliError::SandboxNotReady {
             id: "sb-0123456789abcdef".into(),
+            job_id: Some("job-1".into()),
+            created_at: "2026-11-06T10:00:00Z".parse().unwrap(),
             message: "timed out".into(),
         };
         let mut buf = Vec::new();
@@ -123,16 +140,20 @@ mod tests {
         assert_eq!(v["error"], "sandbox_not_ready");
         assert_eq!(v["sandbox_id"], "sb-0123456789abcdef");
         assert_eq!(v["message"], "timed out");
+        assert_eq!(v["job_id"], "job-1");
+        assert_eq!(v["created_at"], "2026-11-06T10:00:00Z");
         assert!(v["hint"]
             .as_str()
             .unwrap()
-            .contains("tplr sandbox delete sb-0123456789abcdef"));
+            .contains("tplr sandbox status sb-0123456789abcdef"));
 
         let mut buf = Vec::new();
         render_error(&err, RenderMode::Human, &mut buf).unwrap();
         let s = String::from_utf8(buf).unwrap();
-        assert!(s.contains("sandbox sb-0123456789abcdef was created but did not start"));
-        assert!(s.contains("tplr sandbox delete sb-0123456789abcdef --yes"));
+        assert!(s.contains("could not confirm startup of sandbox sb-0123456789abcdef"));
+        assert!(s.contains("tplr sandbox status sb-0123456789abcdef"));
+        assert!(s.contains("created at 2026-11-06T10:00:00+00:00 for job job-1"));
+        assert!(!s.contains("tplr sandbox delete"));
     }
 
     #[test]

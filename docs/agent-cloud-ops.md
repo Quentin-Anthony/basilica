@@ -69,7 +69,7 @@ tplr fund list --limit 100 --offset 0
 
 Current operator facts from the CLI:
 
-- card purchases are whole US dollars from $10 to $5,000
+- card purchases are whole US dollars from $5 to $5,000
 - credits are added shortly after the purchase is `completed`
 - Crypto deposits are no longer accepted: never send funds to a deposit address, including one
   issued earlier; it will not be credited automatically

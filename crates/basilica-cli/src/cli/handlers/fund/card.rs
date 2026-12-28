@@ -24,8 +24,8 @@ use crate::{
 };
 
 /// `amount_cents` bounds the SDK accepts before even hitting the server.
-/// Matches basilica-stripe's default config of $10–$5000.
-const MIN_USD: u32 = 10;
+/// Matches basilica-stripe's default config of $5–$5000.
+const MIN_USD: u32 = 5;
 const MAX_USD: u32 = 5000;
 
 /// How often the poll loop checks purchase status: often while the user is

@@ -489,3 +489,39 @@ def test_client_exposes_the_namespace():
     assert isinstance(client.sandboxes, Sandboxes)
     assert client.sandboxes is client.sandboxes
     assert client.sandboxes.sync is client.sandboxes.sync
+
+
+@pytest.mark.parametrize("blocking", [False, True])
+def test_wait_refuses_a_replacement_with_the_same_id(core, blocking):
+    core.answers["create"] = [(True, sandbox_json(phase="pending", job_id="episode"))]
+    core.answers["wait_running"] = [
+        (True, sandbox_json(job_id="episode", created_at="2026-11-07T00:00:00Z"))
+    ]
+    sandboxes = Sandboxes(core)
+    with pytest.raises(SandboxError, match="replaced") as info:
+        if blocking:
+            sandboxes.sync.create(job_id="episode", wait=True)
+        else:
+            run(sandboxes.create(job_id="episode", wait=True))
+    assert info.value.sandbox_id == SB
+    assert info.value.job_id == "episode"
+    assert info.value.created_at == "2026-11-06T00:00:00Z"
+    assert [name for name, _ in core.calls] == ["create", "wait_running"]
+
+
+def test_cancelling_a_wait_preserves_recovery_metadata(core):
+    core.answers["create"] = [(True, sandbox_json(phase="pending", job_id="episode"))]
+    core.hold.add("wait_running")
+
+    async def main():
+        task = asyncio.create_task(Sandboxes(core).create(job_id="episode", wait=True))
+        while len(core.calls) < 2:
+            await asyncio.sleep(0.001)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError) as info:
+            await task
+        assert info.value.sandbox_id == SB
+        assert info.value.job_id == "episode"
+        assert info.value.created_at == "2026-11-06T00:00:00Z"
+
+    run(asyncio.wait_for(main(), timeout=3))
