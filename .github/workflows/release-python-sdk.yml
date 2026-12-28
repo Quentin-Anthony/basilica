@@ -95,6 +95,9 @@ jobs:
             chmod +x /usr/local/bin/protoc
             protoc --version
 
+      - name: Check that the wheels sign in to production
+        run: python3 crates/basilica-sdk-python/check-sign-in-domain.py dist/*.whl
+
       - name: Upload wheels
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -126,6 +129,9 @@ jobs:
           args: --release --locked --out dist --manifest-path crates/basilica-sdk-python/Cargo.toml
           rust-toolchain: "1.98.1"
           sccache: 'true'
+
+      - name: Check that the wheels sign in to production
+        run: python3 crates/basilica-sdk-python/check-sign-in-domain.py dist/*.whl
 
       - name: Upload wheels
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -172,6 +178,9 @@ jobs:
           command: sdist
           args: --out dist --manifest-path crates/basilica-sdk-python/Cargo.toml
           rust-toolchain: "1.98.1"
+
+      - name: Check that the sdist signs in to production
+        run: python3 crates/basilica-sdk-python/check-sign-in-domain.py dist/*.tar.gz
 
       - name: Upload sdist
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

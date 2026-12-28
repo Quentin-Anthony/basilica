@@ -1564,7 +1564,7 @@ wheels = [
 
 [[package]]
 name = "tplr-sdk"
-version = "0.38.2"
+version = "0.38.3"
 source = { editable = "." }
 
 [package.optional-dependencies]

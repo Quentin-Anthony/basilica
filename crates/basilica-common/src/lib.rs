@@ -19,6 +19,8 @@
 //! - Trait-based abstractions for dependency injection
 
 pub mod accelerator;
+#[cfg(test)]
+mod auth_build;
 pub mod auth_constants;
 pub mod bourse;
 pub mod compute;

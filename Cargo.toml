@@ -177,8 +177,8 @@ pyo3-stub-gen-derive = { version = "0.23" }
 pythonize = "0.29"
 
 # Self-update (MUSL compatible - use rustls instead of native-tls).
-# Use the 1.0 migration-line RC until crates.io publishes a stable 1.0.
-self_update = { version = "1.0.0-rc.2", default-features = false, features = [
+# `basilica-cli` upgrade tests run a whole update: keep them passing on a new version.
+self_update = { version = "1.4", default-features = false, features = [
   "github",
   "progress-bar",
   "reqwest",

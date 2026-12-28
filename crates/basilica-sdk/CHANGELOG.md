@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.38.3] - 2026-12-29
+
+### Fixed
+
+- **Renewing a login uses the production login server by default.** A build without the
+  `TPLR_AUTH0_*` settings used the development one, so `with_file_auth()` and
+  `with_tokens()` failed once the access token had to be renewed. To build for another
+  tenant, set all four values; a build with only some of them now fails.
+
 ## [0.38.2] - 2026-12-29
 
 ### Added

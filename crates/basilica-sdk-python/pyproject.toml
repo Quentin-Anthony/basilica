@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "tplr-sdk"
-version = "0.38.2"
+version = "0.38.3"
 description = "Templar Python SDK for GPU rentals, container deployments, model inference and distributed training (import tplr)"
 readme = "README.md"
 license = { text = "MIT OR Apache-2.0" }

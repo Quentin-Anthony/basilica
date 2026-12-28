@@ -16,7 +16,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "basilica-sdk"
-version = "0.38.2"
+version = "0.38.3"
 description = "Transition package: the Basilica Python SDK is now tplr-sdk (import tplr). Installs tplr-sdk."
 readme = "README.md"
 license = { text = "MIT OR Apache-2.0" }
@@ -30,11 +30,11 @@ classifiers = [
   "License :: OSI Approved :: Apache Software License",
   "Programming Language :: Python :: 3",
 ]
-dependencies = ["tplr-sdk==0.38.2"]
+dependencies = ["tplr-sdk==0.38.3"]
 
 [project.optional-dependencies]
 # Keeps `pip install 'basilica-sdk[publisher]'` meaning what it did.
-publisher = ["tplr-sdk[publisher]==0.38.2"]
+publisher = ["tplr-sdk[publisher]==0.38.3"]
 
 [project.urls]
 Homepage = "https://www.tplr.ai/"

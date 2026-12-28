@@ -10,6 +10,7 @@ use console::style;
 use self_update::cargo_crate_version;
 use self_update::Checksum;
 use semver::Version;
+use std::path::Path;
 use std::time::Duration;
 
 /// Command names kept next to the real binary as symlinks: the CLI itself
@@ -21,6 +22,8 @@ const CLI_ALIASES: &[&str] = &["tplr", "basilica", "bs"];
 /// `tplr-*` and, for older installers and `basilica upgrade` of older CLIs,
 /// `basilica-*` archives; earlier releases carry only `basilica-*`.
 const ARCHIVE_PREFIXES: &[&str] = &["tplr", "basilica"];
+/// CLI release tags are `basilica-cli-v<version>`.
+const CLI_TAG_PREFIX: &str = "basilica-cli-";
 const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -127,6 +130,81 @@ fn map_update_error(error: self_update::errors::Error, config: &GitHubConfig) ->
     }
 }
 
+/// The updater for one release tag. `build()` refuses a builder without a binary
+/// name, and the release is read before its archive is chosen, so the name starts
+/// as `tplr`; choosing an older `basilica-*` archive replaces it.
+fn configure_update(
+    config: &GitHubConfig,
+    install_path: &Path,
+    current_version: &str,
+    target_tag: &str,
+) -> self_update::backends::github::UpdateBuilder {
+    let mut builder = self_update::backends::github::Update::configure();
+    builder
+        .repo_owner(config.owner)
+        .repo_name(config.repo)
+        .bin_name("tplr")
+        .bin_install_path(install_path)
+        .current_version(current_version)
+        .show_download_progress(true)
+        .show_output(false)
+        .no_confirm(true)
+        // The updater accepts only `v<version>` once this prefix is removed.
+        .tag_prefix(CLI_TAG_PREFIX)
+        .release_tag(target_tag)
+        .timeout(DOWNLOAD_TIMEOUT);
+    builder
+}
+
+/// Install the archive for `target` from the release `target_tag`.
+fn install_release(
+    mut update_builder: self_update::backends::github::UpdateBuilder,
+    config: &GitHubConfig,
+    target_tag: &str,
+    target: &str,
+) -> Result<self_update::VersionStatus, CliError> {
+    // Fetch release metadata up front to locate and verify the published checksum
+    // asset before any bytes of the running binary are touched.
+    let release = update_builder
+        .build()
+        .map_err(|e| CliError::Internal(eyre!("Failed to configure updater: {}", e)))?
+        .get_release_version(target_tag)
+        .map_err(|e| map_update_error(e, config))?;
+
+    let release_version = extract_version_from_tag(target_tag)
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| release.version().to_string());
+    let selected =
+        select_release_archive(release.assets(), &release_version, target).ok_or_else(|| {
+            CliError::Internal(eyre!(
+                "No release archive with a `.sha256` checksum found for target `{}` in {}",
+                target,
+                target_tag
+            ))
+        })?;
+    let archive_name = selected.archive.name().to_string();
+    update_builder
+        .bin_name(selected.bin_name)
+        .asset_matcher(move |assets| assets.iter().find(|a| a.name() == archive_name).cloned());
+    let checksum_contents =
+        download_url_to_string(selected.checksum.download_url()).map_err(CliError::Internal)?;
+    let expected_checksum = parse_sha256_file(&checksum_contents).ok_or_else(|| {
+        CliError::Internal(eyre!(
+            "Release checksum file did not contain a valid SHA-256 digest"
+        ))
+    })?;
+
+    update_builder.verify_checksum(Checksum::Sha256(expected_checksum));
+
+    // The running binary is not touched until the archive is downloaded and its
+    // checksum verified against the published `.sha256` asset configured above.
+    update_builder
+        .build()
+        .map_err(|e| CliError::Internal(eyre!("Failed to configure updater: {}", e)))?
+        .update()
+        .map_err(|e| map_update_error(e, config))
+}
+
 /// Handle the upgrade command
 /// Note: This function uses blocking operations from self_update crate
 pub fn handle_upgrade(version: Option<String>, dry_run: bool) -> Result<(), CliError> {
@@ -186,52 +264,9 @@ pub fn handle_upgrade(version: Option<String>, dry_run: bool) -> Result<(), CliE
         .to_path_buf();
     let target = self_update::get_target();
 
-    let mut update_builder = self_update::backends::github::Update::configure();
-    update_builder
-        .repo_owner(config.owner)
-        .repo_name(config.repo)
-        .bin_install_path(&resolved_exe)
-        .current_version(current_version)
-        .show_download_progress(true)
-        .show_output(false)
-        .no_confirm(true)
-        .release_tag(&target_tag)
-        .timeout(DOWNLOAD_TIMEOUT);
+    let update_builder = configure_update(&config, &resolved_exe, current_version, &target_tag);
 
     println!("Downloading release assets for {}", style(target).cyan());
-
-    // Fetch release metadata up front to locate and verify the published checksum
-    // asset before any bytes of the running binary are touched.
-    let release = update_builder
-        .build()
-        .map_err(|e| CliError::Internal(eyre!("Failed to configure updater: {}", e)))?
-        .get_release_version(&target_tag)
-        .map_err(|e| map_update_error(e, &config))?;
-
-    let release_version = extract_version_from_tag(&target_tag)
-        .map(|v| v.to_string())
-        .unwrap_or_else(|| release.version().to_string());
-    let selected =
-        select_release_archive(release.assets(), &release_version, target).ok_or_else(|| {
-            CliError::Internal(eyre!(
-                "No release archive with a `.sha256` checksum found for target `{}` in {}",
-                target,
-                target_tag
-            ))
-        })?;
-    let archive_name = selected.archive.name().to_string();
-    update_builder
-        .bin_name(selected.bin_name)
-        .asset_matcher(move |assets| assets.iter().find(|a| a.name() == archive_name).cloned());
-    let checksum_contents =
-        download_url_to_string(selected.checksum.download_url()).map_err(CliError::Internal)?;
-    let expected_checksum = parse_sha256_file(&checksum_contents).ok_or_else(|| {
-        CliError::Internal(eyre!(
-            "Release checksum file did not contain a valid SHA-256 digest"
-        ))
-    })?;
-
-    update_builder.verify_checksum(Checksum::Sha256(expected_checksum));
 
     // Change CWD to the binary's directory so that self_replace's
     // read_link() → relative path resolves correctly
@@ -242,13 +277,7 @@ pub fn handle_upgrade(version: Option<String>, dry_run: bool) -> Result<(), CliE
         ))
     })?;
 
-    // The running binary is not touched until the archive is downloaded and its
-    // checksum verified against the published `.sha256` asset configured above.
-    let status = update_builder
-        .build()
-        .map_err(|e| CliError::Internal(eyre!("Failed to configure updater: {}", e)))?
-        .update()
-        .map_err(|e| map_update_error(e, &config))?;
+    let status = install_release(update_builder, &config, &target_tag, target)?;
 
     // Display results
     match status {
@@ -404,6 +433,114 @@ mod tests {
             selected.archive.name(),
             "basilica-0.36.0-aarch64-apple-darwin.tar.gz"
         );
+    }
+
+    /// Updates a copy of the CLI from a local release that holds only `prefix`
+    /// archives, and returns what the installed file contains afterwards.
+    fn update_from_local_release(
+        prefix: &str,
+        version: &str,
+        checksum: Option<&str>,
+    ) -> (Result<self_update::VersionStatus, CliError>, String) {
+        use sha2::{Digest, Sha256};
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let program = format!("{prefix} {version}");
+        let mut header = tar::Header::new_gnu();
+        header.set_size(program.len() as u64);
+        header.set_mode(0o755);
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::default(),
+        ));
+        tar.append_data(&mut header, prefix, program.as_bytes())
+            .unwrap();
+        let archive = tar.into_inner().unwrap().finish().unwrap();
+        let digest: String = Sha256::digest(&archive)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+
+        let tag = format_cli_tag(version);
+        let name = format!("{prefix}-{version}-{TARGET}.tar.gz");
+        // The server answers on the runtime's own threads while the updater blocks this one.
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let server = runtime.block_on(MockServer::start());
+        let assets: Vec<_> = [name.clone(), format!("{name}.sha256")]
+            .iter()
+            .map(|asset| {
+                let url = format!("{}/download/{asset}", server.uri());
+                serde_json::json!({ "name": asset, "url": url, "browser_download_url": url })
+            })
+            .collect();
+        let release = serde_json::json!({
+            "tag_name": tag, "name": tag, "created_at": "2026-12-29T00:00:00Z", "assets": assets,
+        });
+        let sums = format!("{}  {name}\n", checksum.unwrap_or(&digest));
+        for (url, reply) in [
+            (
+                format!("/repos/templar-labs/basilica/releases/tags/{tag}"),
+                ResponseTemplate::new(200).set_body_json(release),
+            ),
+            (
+                format!("/download/{name}"),
+                ResponseTemplate::new(200).set_body_bytes(archive),
+            ),
+            (
+                format!("/download/{name}.sha256"),
+                ResponseTemplate::new(200).set_body_string(sums),
+            ),
+        ] {
+            runtime.block_on(
+                Mock::given(method("GET"))
+                    .and(path(url))
+                    .respond_with(reply)
+                    .mount(&server),
+            );
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let installed = dir.path().join("tplr");
+        std::fs::write(&installed, "old").unwrap();
+        let config = GitHubConfig::basilica();
+        let mut builder = configure_update(&config, &installed, "0.38.0", &tag);
+        builder.api_base_url(server.uri());
+        let status = install_release(builder, &config, &tag, TARGET);
+        (status, std::fs::read_to_string(&installed).unwrap())
+    }
+
+    #[test]
+    fn a_release_replaces_the_installed_program() {
+        let (status, installed) = update_from_local_release("tplr", "0.38.3", None);
+        assert!(
+            matches!(status, Ok(self_update::VersionStatus::Updated(_))),
+            "{status:?}"
+        );
+        assert_eq!(installed, "tplr 0.38.3");
+    }
+
+    #[test]
+    fn an_older_release_installs_from_its_basilica_archive() {
+        let (status, installed) = update_from_local_release("basilica", "0.33.0", None);
+        assert!(
+            matches!(status, Ok(self_update::VersionStatus::Updated(_))),
+            "{status:?}"
+        );
+        assert_eq!(installed, "basilica 0.33.0");
+    }
+
+    #[test]
+    fn a_wrong_checksum_leaves_the_installed_program_alone() {
+        let wrong = "0".repeat(64);
+        let (status, installed) = update_from_local_release("tplr", "0.38.3", Some(&wrong));
+        let error = format!("{status:?}");
+        assert!(error.contains("checksum mismatch"), "{error}");
+        assert_eq!(installed, "old");
     }
 
     #[test]

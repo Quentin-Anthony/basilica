@@ -131,7 +131,7 @@ mod env_name_tests {
     use super::*;
 
     #[test]
-    fn tplr_name_wins_and_basilica_name_still_works() {
+    fn prefers_tplr_and_falls_back_to_basilica() {
         let old = "BASILICA_DST_SEED_NAME_TEST_ONLY";
         let new = "TPLR_DST_SEED_NAME_TEST_ONLY";
         std::env::remove_var(new);

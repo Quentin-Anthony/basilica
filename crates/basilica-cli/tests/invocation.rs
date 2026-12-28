@@ -58,7 +58,7 @@ fn help_and_version_say_tplr() {
 }
 
 #[test]
-fn basilica_binary_runs_the_same_cli_without_noise_when_piped() {
+fn piped_basilica_version_prints_tplr_without_warning() {
     let mut cmd = Command::cargo_bin("basilica").unwrap();
     isolate(&mut cmd, home());
     cmd.env_remove("TPLR_NO_DEPRECATION_WARNING")

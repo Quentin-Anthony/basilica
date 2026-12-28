@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.38.3] - 2026-12-29
+
+### Fixed
+
+- **The SDK can renew the login saved by `tplr login`.** Published wheels and source
+  installs tried to renew it at the development login server, so calls failed once the
+  saved access token was due for renewal, until a `tplr` command renewed it. The
+  default is now production. API keys were not affected.
+
 ## [0.38.2] - 2026-12-29
 
 ### Added

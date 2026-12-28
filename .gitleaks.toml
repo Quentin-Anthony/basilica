@@ -8,7 +8,10 @@ description = "Auth0 client IDs are public application identifiers"
 targetRules = ["generic-api-key"]
 condition = "AND"
 regexTarget = "line"
-paths = ['''^crates/basilica-common/build\.rs$''']
+paths = [
+  '''^crates/basilica-common/build\.rs$''',
+  '''^crates/basilica-common/src/auth_build\.rs$''',
+]
 regexes = ['''AUTH0_CLIENT_ID''']
 
 [[allowlists]]

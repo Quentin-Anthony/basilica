@@ -19,8 +19,8 @@ impl TokenStore {
     /// Create a new token store with the provided data directory
     ///
     /// The token file name is determined by the current Auth0 domain:
-    /// - Development (matches basilica_common::AUTH0_DOMAIN): auth.dev.json
-    /// - Production (different domain via env var): auth.json
+    /// - Development tenant (chosen with the `TPLR_AUTH0_*` settings): auth.dev.json
+    /// - Production (the default) and any other tenant: auth.json
     pub async fn new(data_dir: PathBuf) -> AuthResult<Self> {
         fs::create_dir_all(&data_dir).await.map_err(|e| {
             AuthError::StorageError(format!("Failed to create data directory: {}", e))

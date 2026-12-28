@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.38.3] - 2026-12-29
+
+In version lockstep with tplr-sdk 0.38.3.
+
+### Changed
+
+- **A CLI built from source signs in to production and uses the production API by
+  default**, like the released binaries, which do not change. It used the development
+  login server and `http://localhost:8000`. To develop against another tenant, set all
+  four `TPLR_AUTH0_*` values (domain, client ID, audience and issuer).
+
+### Fixed
+
+- **`tplr upgrade` works again.** It stopped with "`bin_name` required" in 0.38.0 to
+  0.38.2, before downloading anything. On those versions, run the installer once in a
+  terminal and answer `y`: `curl -sSL https://tplr.ai/install.sh | bash`. In scripts, delete
+  `~/.tplr/bin/tplr` first.
+
 ## [0.38.2] - 2026-12-29
 
 In version lockstep with tplr-sdk 0.38.2.

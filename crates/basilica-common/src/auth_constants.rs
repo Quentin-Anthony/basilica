@@ -4,7 +4,10 @@
 //! or at runtime via environment variables. The priority order is:
 //! 1. Runtime environment variable (highest; `TPLR_AUTH0_*`, then `BASILICA_AUTH0_*`)
 //! 2. Compile-time environment variable
-//! 3. Default hardcoded value (lowest)
+//! 3. Production (lowest; see `auth_build.rs`)
+//!
+//! The development tenant is never a default: a developer names it, at build or
+//! at run time (`scripts/localnet/auth0-dev.env` in the backend repository).
 
 use once_cell::sync::Lazy;
 
@@ -57,9 +60,9 @@ const DEV_AUTH0_DOMAIN: &str = "dev-ndynjuhl74mrh162.us.auth0.com";
 
 /// Check if running in development environment
 ///
-/// Returns `true` when the current Auth0 domain matches the compile-time default domain,
-/// indicating a development environment. Returns `false` when a different domain is
-/// configured via the `TPLR_AUTH0_DOMAIN` (or legacy `BASILICA_AUTH0_DOMAIN`) environment variable.
+/// Returns `true` when the Auth0 domain is the shared development tenant, which has to be
+/// chosen with the `TPLR_AUTH0_*` (or legacy `BASILICA_AUTH0_*`) settings. Returns `false`
+/// for production, the default, and for any other tenant.
 ///
 /// # Examples
 ///
@@ -69,7 +72,7 @@ const DEV_AUTH0_DOMAIN: &str = "dev-ndynjuhl74mrh162.us.auth0.com";
 /// if is_development_environment() {
 ///     println!("Running in development mode");
 /// } else {
-///     println!("Running with custom Auth0 domain");
+///     println!("Signing in to production, staging or a custom tenant");
 /// }
 /// ```
 pub fn is_development_environment() -> bool {
