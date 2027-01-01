@@ -98,6 +98,11 @@ pub fn region_to_country(region: &str) -> Option<&'static str> {
         return Some("ZA");
     }
 
+    // Finland
+    if region_upper.starts_with("FI-") || region_upper.starts_with("FIN-") {
+        return Some("FI");
+    }
+
     // Norway
     if region_upper.contains("NORWAY") || region_upper.starts_with("NO-") {
         return Some("NO");
@@ -156,6 +161,7 @@ fn map_country_string(country: &str) -> Option<&'static str> {
         "AE" | "UAE" | "UNITED ARAB EMIRATES" => Some("AE"),
         "ZA" | "SOUTH AFRICA" => Some("ZA"),
         "NO" | "NORWAY" => Some("NO"),
+        "FI" | "FINLAND" => Some("FI"),
         "EU" | "EUROPE" => Some("EU"),
         _ => None,
     }
@@ -217,6 +223,7 @@ mod tests {
         assert!(!region_matches_country("us-des-moines-1", "DE"));
         assert!(!region_matches_country("us-chicago-2", "CA"));
         assert!(!region_matches_country("fi-helsinki-3", "IN"));
+        assert!(region_matches_country("FIN-03", "FI"));
     }
 
     #[test]
